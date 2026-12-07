@@ -10,7 +10,8 @@ const DEFAULT_CONFIG = Object.freeze({
   heartbeatDelayMs: 300,
   interBlockDelayMs: 350,
   apiHost: '127.0.0.1',
-  apiPort: 8080
+  apiPort: 8080,
+  assumeFullOnStartup: false
 });
 
 function loadRuntimeConfig(env = process.env) {
@@ -24,7 +25,8 @@ function loadRuntimeConfig(env = process.env) {
     heartbeatDelayMs: DEFAULT_CONFIG.heartbeatDelayMs,
     interBlockDelayMs: DEFAULT_CONFIG.interBlockDelayMs,
     apiHost: env.READINGS_API_HOST || DEFAULT_CONFIG.apiHost,
-    apiPort: Number(env.READINGS_API_PORT || DEFAULT_CONFIG.apiPort)
+    apiPort: Number(env.READINGS_API_PORT || DEFAULT_CONFIG.apiPort),
+    assumeFullOnStartup: env.INVERTER_ASSUME_FULL_ON_STARTUP === 'true'
   };
 
   if (!Number.isInteger(config.pollIntervalMs) || config.pollIntervalMs < 1000) {

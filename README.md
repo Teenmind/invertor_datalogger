@@ -29,6 +29,15 @@ node bin/serve-readings.cjs
 The API listens on `127.0.0.1:8080` by default. Configure it with
 `READINGS_API_HOST` and `READINGS_API_PORT`.
 
+Runtime energy samples and completed outage sessions are stored as ignored JSONL
+files under `data/` by default. Override the location with
+`INVERTER_DATA_DIR`.
+
+If the service is intentionally started during an outage, set
+`INVERTER_ASSUME_FULL_ON_STARTUP=true` to use the configured full-pack energy
+range as an explicit starting assumption. Resulting estimates are labeled
+`uncertain`; the default is `false`.
+
 ## Documentation
 
 - [Architecture overview](./docs/architecture/overview.md)
