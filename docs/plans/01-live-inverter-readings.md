@@ -1,0 +1,53 @@
+# Plan: live inverter readings
+
+## Goal
+
+Read a safe, stable set of inverter measurements every `X` seconds and expose
+them to a webpage for personal monitoring.
+
+This plan is intentionally read-only. Control commands are out of scope and
+must be designed separately with stronger authorization and safety checks.
+
+## Proposed flow
+
+```text
+logger polling -> validated frame -> raw register snapshot
+              -> mapping/normalization -> latest state API -> webpage
+```
+
+## Phases
+
+1. **Define the measurement contract** — started
+   - voltage, frequency, power, battery voltage, SOC, rated power
+   - raw value, normalized value, unit, timestamp, quality, mapping confidence
+   - explicit `unavailable` state for zero/missing/invalid values
+2. **Build a read-only poller** — pure scheduling foundation started
+   - one sequential request cycle every `X` seconds
+   - no overlapping cycles
+   - bounded timeout and reconnect behavior
+   - configuration supplied outside protocol modules
+3. **Add an in-process state boundary**
+   - latest snapshot only at first
+   - retain raw values for diagnostics
+   - include logger/device identity and protocol status
+4. **Add a small read-only HTTP/API layer**
+   - endpoint for latest snapshot
+   - endpoint for health/connection status
+   - no inverter write endpoints
+5. **Add the webpage**
+   - clear units and timestamps
+   - stale-data indicator
+   - distinguish measured, unavailable, and estimated values
+
+The current implementation deliberately stops at dependency-injected polling:
+the poller does not create sockets or know how packets are transported. A
+transport adapter and explicit runtime entry point are still required before
+live operation.
+
+## Acceptance criteria
+
+- Importing modules never opens sockets or starts polling.
+- A failed read cannot produce a fresh-looking measurement.
+- The webpage shows when data is stale or unverified.
+- Polling is sequential and cannot flood the logger.
+- The first release exposes no control operation.

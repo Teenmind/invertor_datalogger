@@ -1,0 +1,4 @@
+[
+  { "name": "Device model code", "register": 171, "scale": 1, "unit": "code", "confidence": "unknown" },
+  { "name": "Protocol version", "register": 184, "scale": 1, "unit": "version", "confidence": "unknown" }
+]
