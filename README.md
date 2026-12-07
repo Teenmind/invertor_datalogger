@@ -35,11 +35,14 @@ The API listens on `127.0.0.1:8080` by default. Configure it with
 `READINGS_API_HOST` and `READINGS_API_PORT`.
 
 It serves cached `GET /api/readings`, `GET /api/health`, `GET /api/energy`, and
-`GET /api/outage-sessions?limit=N`. The energy endpoint estimates outage AC Wh
-used and remaining Wh/h ranges for the documented 25.6 V, 100 Ah LiFePO4 pack.
-It does not derive capacity from the inverter's reported SOC. Grid input power
-in W remains unavailable until a verified measurement exists. See the
-[energy API contract](./docs/api/energy-contract.md) for assumptions and fields.
+`GET /api/outage-sessions?limit=N`, plus `POST /api/outage-sessions/backfill` for
+a manual pre-observation outage estimate. The energy endpoint distinguishes
+city-grid house supply from inverter-battery house supply. It estimates outage
+AC Wh used and remaining Wh/runtime ranges for the documented 25.6 V, 100 Ah
+LiFePO4 pack. It does not derive capacity from the inverter's reported SOC.
+Grid input power and battery charge power remain unavailable until measured.
+See the [energy API contract](./docs/api/energy-contract.md) for request/response
+fields and assumptions.
 
 Outage samples and sessions persist in `data/energy-state.json` by default;
 set `ENERGY_STATE_PATH` to relocate the file. The directory is ignored by Git.

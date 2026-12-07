@@ -28,6 +28,7 @@ function createEybondClient(config) {
   let transactionId = 1;
   let stopped = false;
   let requestTimer;
+  let socketError = null;
 
   function stop() {
     stopped = true;
@@ -51,6 +52,7 @@ function createEybondClient(config) {
   function readBlock(block) {
     return new Promise((resolve, reject) => {
       if (!socket || socket.destroyed) return reject(new Error('logger TCP connection is unavailable'));
+      if (socketError) return reject(socketError);
       const tid = ++transactionId;
       const packet = createReadHoldingRegistersFrame({
         transactionId: tid,
@@ -59,9 +61,14 @@ function createEybondClient(config) {
         count: block.count
       });
 
-      const onData = chunk => {
+      const cleanup = () => {
         clearTimeout(requestTimer);
         socket.removeListener('data', onData);
+        socket.removeListener('error', onError);
+      };
+
+      const onData = chunk => {
+        cleanup();
         try {
           const length = chunk.readUInt16BE(4);
           const packetLength = length + 6;
@@ -73,9 +80,15 @@ function createEybondClient(config) {
         }
       };
 
+      const onError = error => {
+        cleanup();
+        reject(error);
+      };
+
       socket.once('data', onData);
+      socket.once('error', onError);
       requestTimer = setTimeout(() => {
-        socket.removeListener('data', onData);
+        cleanup();
         reject(new Error(`timeout reading ${block.name}`));
       }, config.requestTimeoutMs);
       socket.write(packet);
@@ -109,6 +122,12 @@ function createEybondClient(config) {
       if (socket || connection.remoteAddress !== config.loggerIp) return connection.destroy();
       socket = connection;
       connection.setNoDelay(true);
+      connection.on('error', error => {
+        socketError = error;
+      });
+      connection.on('close', () => {
+        if (!stopped && !socketError) socketError = new Error('logger TCP connection closed');
+      });
     });
 
     await new Promise((resolve, reject) => {

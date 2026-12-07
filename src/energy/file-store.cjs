@@ -40,6 +40,17 @@ function createFileEnergyStore({ filePath, config } = {}) {
       }
       return true;
     },
+    addManualBackfill(input) {
+      const previousState = tracker.exportState();
+      const result = tracker.addManualBackfill(input);
+      try {
+        writeStateAtomically(filePath, tracker.exportState());
+      } catch (error) {
+        tracker = createEnergyTracker({ state: previousState, config });
+        throw error;
+      }
+      return result;
+    },
     getEnergy(now) { return tracker.getEnergy(now); },
     getSessions(limit) { return tracker.getSessions(limit); }
   };

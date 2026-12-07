@@ -59,13 +59,18 @@ than presenting a false precision value.
 ## Phases
 
 1. **Persist raw snapshots** with timestamp, power, battery voltage, SOC, and
-   data quality.
-2. **Implement interval integration** with gap detection and restart handling.
+   data quality — durable tracker implemented.
+2. **Implement interval integration** with gap detection and restart handling —
+   outage AC energy and runtime projections implemented.
 3. **Add daily/session aggregates**: Wh consumed, average W, peak W, runtime.
 4. **Add configurable battery model** with reserve and efficiency parameters.
 5. **Add runtime estimate** using a clearly labeled recent-load window.
 6. **Validate against a known load and external energy measurement** before
    relying on the estimate.
+
+The API also accepts a manual pre-observation average-load backfill when the
+backend starts after an outage has begun. The request and replacement behavior
+are documented in the [energy API contract](../api/energy-contract.md).
 
 ## Acceptance criteria
 

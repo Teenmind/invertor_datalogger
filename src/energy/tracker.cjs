@@ -68,7 +68,8 @@ function createSession(id, timestamp, startingEnergyKnown) {
   return {
     id, startedAt: timestamp, endedAt: null, startingEnergyKnown,
     energyUsedWh: 0, gapCount: 0, hasUnknownEnergy: false, unverifiedInputs: false,
-    samples: [], lastIntegrableSample: null, pendingGridReturnAt: null, lastCalculatedAt: timestamp
+    samples: [], lastIntegrableSample: null, pendingGridReturnAt: null, lastCalculatedAt: timestamp,
+    manualBackfill: null
   };
 }
 
@@ -219,6 +220,58 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     return true;
   }
 
+  function addManualBackfill(input) {
+    if (!state.currentSession || state.grid.confirmedPresence !== 'absent'
+      || state.grid.candidate !== 'absent') {
+      const error = new Error('manual outage backfill requires a confirmed active outage');
+      error.statusCode = 409;
+      throw error;
+    }
+    if (!input || typeof input !== 'object'
+      || typeof input.outageStartedAt !== 'string'
+      || !Number.isFinite(Date.parse(input.outageStartedAt))
+      || !Number.isFinite(input.averageLoadW) || input.averageLoadW <= 0 || input.averageLoadW > 10000
+      || typeof input.fullBatteryAtStart !== 'boolean'
+      || (input.note !== undefined && (typeof input.note !== 'string' || input.note.length > 500))) {
+      const error = new Error('outageStartedAt, averageLoadW (0-10000), and fullBatteryAtStart are required; note must be at most 500 characters');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const session = state.currentSession;
+    const startedAtMs = Date.parse(input.outageStartedAt);
+    const observedStartMs = Date.parse(session.manualBackfill?.coveredUntil || session.startedAt);
+    const durationMs = observedStartMs - startedAtMs;
+    if (durationMs <= 0 || durationMs > 7 * 24 * 60 * 60 * 1000) {
+      const error = new Error('outageStartedAt must precede the backend observation time by no more than 7 days');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const estimatedWh = input.averageLoadW * durationMs / 3600000;
+    const previousWh = session.manualBackfill?.energyUsedWh || 0;
+    session.energyUsedWh = Math.max(0, session.energyUsedWh - previousWh + estimatedWh);
+    session.startedAt = new Date(startedAtMs).toISOString();
+    session.startingEnergyKnown = input.fullBatteryAtStart;
+    session.unverifiedInputs = true;
+    session.manualBackfill = {
+      source: 'manual',
+      outageStartedAt: session.startedAt,
+      coveredUntil: new Date(observedStartMs).toISOString(),
+      averageLoadW: input.averageLoadW,
+      energyUsedWh: estimatedWh,
+      fullBatteryAtStart: input.fullBatteryAtStart,
+      note: input.note?.trim() || null,
+      updatedAt: new Date().toISOString()
+    };
+
+    return {
+      applied: true,
+      manualBackfill: structuredClone(session.manualBackfill),
+      energy: getEnergy(state.lastSnapshotAt || Date.now())
+    };
+  }
+
   function getEnergy(now = Date.now()) {
     const nowMs = typeof now === 'number' ? now : Date.parse(now);
     if (!Number.isFinite(nowMs)) throw new TypeError('current time must be valid');
@@ -226,7 +279,9 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     const session = state.currentSession;
     let outageSession = null;
     if (session) {
-      const recentPower = recentOutputPowerW(session, nowMs, config);
+      const recentPower = recentOutputPowerW(session, nowMs, config)
+        ?? session.manualBackfill?.averageLoadW
+        ?? null;
       const canEstimate = session.startingEnergyKnown && !session.hasUnknownEnergy && !stale
         && state.grid.candidate === 'absent' && state.grid.confirmedPresence === 'absent';
       const remaining = canEstimate ? {
@@ -249,10 +304,26 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         lastCalculatedAt: session.lastCalculatedAt
       };
     }
+    const gridPresence = stale || state.grid.candidate !== state.grid.confirmedPresence
+      ? 'unknown'
+      : state.grid.confirmedPresence;
+    const powerFlow = {
+      mode: gridPresence === 'present' ? 'grid_connected'
+        : gridPresence === 'absent' ? 'battery_outage' : 'unknown',
+      houseSupply: gridPresence === 'present' ? 'city_grid'
+        : gridPresence === 'absent' ? 'inverter_battery' : 'unknown',
+      inverterRole: gridPresence === 'present' ? 'battery_charger'
+        : gridPresence === 'absent' ? 'house_inverter' : 'unknown',
+      houseConsumptionW: null,
+      batteryChargePowerW: null,
+      measurementStatus: 'not_measured'
+    };
+
     return {
       timestamp: state.lastSnapshotAt,
+      powerFlow,
       grid: {
-        presence: stale || state.grid.candidate !== state.grid.confirmedPresence ? 'unknown' : state.grid.confirmedPresence,
+        presence: gridPresence,
         voltageV: state.grid.voltageV,
         frequencyHz: state.grid.frequencyHz,
         inputPowerW: null,
@@ -280,7 +351,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     }));
   }
 
-  return { recordSnapshot, getEnergy, getSessions, exportState: () => structuredClone(state) };
+  return { recordSnapshot, addManualBackfill, getEnergy, getSessions, exportState: () => structuredClone(state) };
 }
 
 module.exports = { MODEL, DEFAULT_CONFIG, createEnergyTracker };

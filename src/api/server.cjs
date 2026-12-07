@@ -12,18 +12,64 @@ function writeJson(response, statusCode, body) {
   response.end(payload);
 }
 
+function readJsonBody(request, maxBytes = 16 * 1024) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    let bytes = 0;
+    let tooLarge = false;
+    request.setEncoding('utf8');
+    request.on('data', chunk => {
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > maxBytes) {
+        tooLarge = true;
+        return;
+      }
+      body += chunk;
+    });
+    request.on('end', () => {
+      if (tooLarge) {
+        reject(Object.assign(new Error('request body too large'), { statusCode: 413 }));
+        return;
+      }
+      try { resolve(JSON.parse(body)); }
+      catch { reject(Object.assign(new Error('request body must be valid JSON'), { statusCode: 400 })); }
+    });
+    request.on('error', reject);
+  });
+}
+
 function createReadOnlyApiServer({ store, energy, host = '127.0.0.1', port = 8080 }) {
   const server = http.createServer((request, response) => {
-    if (request.method !== 'GET') {
-      writeJson(response, 405, { error: 'method not allowed' });
-      return;
-    }
-
     let url;
     try {
       url = new URL(request.url, 'http://localhost');
     } catch {
       writeJson(response, 400, { error: 'invalid request URL' });
+      return;
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/outage-sessions/backfill') {
+      if (!energy) {
+        writeJson(response, 503, { error: 'energy unavailable' });
+        return;
+      }
+      if (!request.headers['content-type']?.toLowerCase().startsWith('application/json')) {
+        writeJson(response, 415, { error: 'content-type must be application/json' });
+        return;
+      }
+      readJsonBody(request).then(body => {
+        const result = energy.addManualBackfill(body);
+        writeJson(response, 200, result);
+      }).catch(error => {
+        if (!response.headersSent && !response.destroyed) {
+          writeJson(response, error.statusCode || 500, { error: error.message });
+        }
+      });
+      return;
+    }
+
+    if (request.method !== 'GET') {
+      writeJson(response, 405, { error: 'method not allowed' });
       return;
     }
 
