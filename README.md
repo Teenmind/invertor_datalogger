@@ -11,11 +11,14 @@ only. It does not connect to the logger by default. The live-readings foundation
 now includes a normalized snapshot contract and dependency-injected poller, but
 also includes an explicit transport/CLI boundary. The CLI is not run by tests.
 
-To perform a live read manually, after confirming network and inverter safety:
+To perform live polling manually, after confirming network and inverter safety:
 
 ```text
 node bin/read-inverter.cjs
 ```
+
+The command emits one normalized JSON snapshot immediately and then once per
+`INVERTER_POLL_INTERVAL_MS` (default: 10 seconds). Stop it with `Ctrl+C`.
 
 ## Documentation
 

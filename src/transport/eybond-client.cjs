@@ -24,6 +24,7 @@ function createEybondClient(config) {
   let udp;
   let socket;
   let deviceCode = 0;
+  let loggerId = null;
   let transactionId = 1;
   let stopped = false;
   let requestTimer;
@@ -102,7 +103,7 @@ function createEybondClient(config) {
     });
   }
 
-  async function connectAndReadAll() {
+  async function connect() {
     if (stopped) throw new Error('client stopped');
     server = net.createServer(connection => {
       if (socket || connection.remoteAddress !== config.loggerIp) return connection.destroy();
@@ -123,18 +124,29 @@ function createEybondClient(config) {
     });
 
     socket.write(heartbeat());
-    await waitForHeartbeat();
+    const heartbeatPayload = await waitForHeartbeat();
+    loggerId = heartbeatPayload.toString('ascii');
     await new Promise(resolve => setTimeout(resolve, config.heartbeatDelayMs));
+    return { deviceCode, loggerId };
+  }
+
+  async function readAll() {
+    if (!socket || socket.destroyed) throw new Error('logger TCP connection is unavailable');
     const registers = new Map();
     for (const block of READ_BLOCKS) {
       const values = await readBlock(block);
       for (const [address, value] of values) registers.set(address, value);
       await new Promise(resolve => setTimeout(resolve, config.interBlockDelayMs));
     }
-    return { registers, deviceCode };
+    return { registers, deviceCode, loggerId };
   }
 
-  return { connectAndReadAll, stop };
+  async function connectAndReadAll() {
+    await connect();
+    return readAll();
+  }
+
+  return { connect, readBlock, readAll, connectAndReadAll, stop };
 }
 
 module.exports = { createEybondClient };
