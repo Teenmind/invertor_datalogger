@@ -1,5 +1,7 @@
 'use strict';
 
+const path = require('node:path');
+
 const DEFAULT_CONFIG = Object.freeze({
   loggerIp: '192.168.0.210',
   loggerPort: 58899,
@@ -10,7 +12,11 @@ const DEFAULT_CONFIG = Object.freeze({
   heartbeatDelayMs: 300,
   interBlockDelayMs: 350,
   apiHost: '127.0.0.1',
-  apiPort: 8080
+  apiPort: 8080,
+  energyStatePath: path.resolve(__dirname, '../../data/energy-state.json'),
+  gridAbsentMaxV: 30,
+  gridPresentMinV: 180,
+  gridConfirmationSamples: 2
 });
 
 function loadRuntimeConfig(env = process.env) {
@@ -24,11 +30,22 @@ function loadRuntimeConfig(env = process.env) {
     heartbeatDelayMs: DEFAULT_CONFIG.heartbeatDelayMs,
     interBlockDelayMs: DEFAULT_CONFIG.interBlockDelayMs,
     apiHost: env.READINGS_API_HOST || DEFAULT_CONFIG.apiHost,
-    apiPort: Number(env.READINGS_API_PORT || DEFAULT_CONFIG.apiPort)
+    apiPort: Number(env.READINGS_API_PORT || DEFAULT_CONFIG.apiPort),
+    energyStatePath: env.ENERGY_STATE_PATH || DEFAULT_CONFIG.energyStatePath,
+    gridAbsentMaxV: Number(env.GRID_ABSENT_MAX_V ?? DEFAULT_CONFIG.gridAbsentMaxV),
+    gridPresentMinV: Number(env.GRID_PRESENT_MIN_V ?? DEFAULT_CONFIG.gridPresentMinV),
+    gridConfirmationSamples: Number(env.GRID_CONFIRMATION_SAMPLES ?? DEFAULT_CONFIG.gridConfirmationSamples)
   };
 
   if (!Number.isInteger(config.pollIntervalMs) || config.pollIntervalMs < 1000) {
     throw new RangeError('INVERTER_POLL_INTERVAL_MS must be at least 1000');
+  }
+
+  if (!Number.isFinite(config.gridAbsentMaxV) || config.gridAbsentMaxV < 0
+    || !Number.isFinite(config.gridPresentMinV) || config.gridPresentMinV <= config.gridAbsentMaxV
+    || config.gridPresentMinV > 300
+    || !Number.isInteger(config.gridConfirmationSamples) || config.gridConfirmationSamples < 1) {
+    throw new RangeError('invalid grid presence configuration');
   }
 
   return Object.freeze(config);

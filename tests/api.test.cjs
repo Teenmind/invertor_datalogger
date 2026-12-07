@@ -39,3 +39,26 @@ test('serves latest readings and health without inverter access', async () => {
     await api.stop();
   }
 });
+
+test('energy and outage history GETs are read-only cached projections', async () => {
+  let writes = 0;
+  const energy = {
+    recordSnapshot() { writes += 1; },
+    getEnergy() { return { timestamp: null, grid: { presence: 'unknown' }, outageSession: null }; },
+    getSessions(limit) { return [{ id: 'session-1', limit }]; }
+  };
+  const api = createReadOnlyApiServer({ store: createStateStore(), energy, port: 0 });
+  await api.start();
+  const port = api.server.address().port;
+  try {
+    assert.equal((await request(port, '/api/energy')).body.grid.presence, 'unknown');
+    assert.deepEqual((await request(port, '/api/outage-sessions?limit=1')).body.sessions, [{ id: 'session-1', limit: 1 }]);
+    assert.equal((await request(port, '/api/outage-sessions?limit=0')).status, 400);
+    assert.equal((await request(port, '/api/outage-sessions?limit=abc')).status, 400);
+    assert.equal((await request(port, '/api/outage-sessions?limit=1.0')).status, 400);
+    assert.equal((await request(port, '/api/energy', 'POST')).status, 405);
+    assert.equal(writes, 0);
+  } finally {
+    await api.stop();
+  }
+});

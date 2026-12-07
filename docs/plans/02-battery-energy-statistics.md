@@ -5,6 +5,15 @@
 Record inverter snapshots every `X` seconds and estimate energy usage and
 remaining runtime from measured load power.
 
+The first outage-session implementation and its read-only API are specified in
+[the energy API contract](../api/energy-contract.md). The configured battery is
+a 25.6 V nominal, 100 Ah LiFePO4 pack (2,560 Wh nominal DC). The user estimates
+2,050-2,300 Wh usable on the AC side, assumes it is full when grid power fails,
+and confirms it does not charge during an outage. The first estimator therefore
+integrates AC output power against that **AC** energy range; it does not apply
+inverter-efficiency losses a second time. This remains a provisional estimate,
+especially while grid and output register mappings have unknown confidence.
+
 ## Units and model
 
 - Instantaneous load is **W** (watts).
@@ -61,7 +70,9 @@ than presenting a false precision value.
 ## Acceptance criteria
 
 - W and Wh are never displayed interchangeably.
-- A two-hour, 300 W load contributes approximately `600 Wh`, before losses.
+- A two-hour, 300 W AC output load contributes approximately `600 Wh` of AC
+  energy delivered. The configured usable AC budget already includes an
+  estimated loss allowance; do not deduct inverter efficiency again.
 - Gaps and duplicate timestamps do not double-count energy.
 - Estimates are marked unavailable when load or battery data is stale.
 - Stored raw samples make every aggregate auditable.

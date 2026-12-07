@@ -1,6 +1,6 @@
 # Backend handoff: grid and outage-energy API
 
-Status: proposed contract; not implemented. This document specifies data the read-only dashboard needs. It does not authorize inverter writes or claim that unverified register mappings are correct.
+Status: implemented on `feature/grid-energy-contract`; offline tests pass, but live outage behavior and register mappings remain unverified. This document specifies data the read-only dashboard needs. It does not authorize inverter writes or claim that unverified register mappings are correct.
 
 ## Current backend and frontend boundary
 
@@ -28,7 +28,7 @@ Status: proposed contract; not implemented. This document specifies data the rea
 
 ## Proposed read-only endpoint
 
-`GET /api/energy` returns a cached projection. It must not trigger an inverter read. The existing endpoints remain unchanged.
+`GET /api/energy` returns a cached projection. It does not trigger an inverter read. The existing endpoints remain unchanged. At startup, before the first snapshot, `timestamp` is `null` and `presence` is `unknown`.
 
 ```json
 {
@@ -57,10 +57,10 @@ When an outage session exists, `outageSession` is:
   "id": "opaque-session-id",
   "startedAt": "2026-12-07T13:00:00.000Z",
   "endedAt": null,
-  "energyUsedWh": null,
+  "energyUsedWh": 0,
   "remainingAcEnergyWh": { "min": null, "max": null },
   "runtimeRemainingHours": { "min": null, "max": null },
-  "currentOutputPowerW": null,
+  "currentOutputPowerW": 300,
   "recentOutputPowerW": null,
   "estimateStatus": "insufficient_inputs",
   "reason": "outage_transition_not_observed",
@@ -73,24 +73,28 @@ When an outage session exists, `outageSession` is:
     "startsFullAtConfirmedOutage": true,
     "chargingDuringOutage": false,
     "idlePowerW": null,
-    "recentLoadWindowSeconds": null
+    "recentLoadWindowSeconds": 300
   },
-  "lastCalculatedAt": null
+  "gapCount": 0,
+  "lastCalculatedAt": "2026-12-07T13:00:00.000Z"
 }
 ```
 
 Nullable numeric fields are intentionally nullable; do not replace missing estimates with zero. `energyUsedWh` means estimated AC energy delivered to the output load during this outage, not directly measured battery DC discharge. The `min`/`max` values preserve the uncertain usable-AC range. `presence` is `present | absent | unknown`. `estimateStatus` is `available | stale | insufficient_inputs | uncertain`. `quality` and `confidence` should retain the backend's provenance semantics. All timestamps are UTC ISO 8601. Powers use W, energies use Wh, and runtime uses hours.
 
-For auditability, add `GET /api/outage-sessions?limit=N` for persisted summaries. Its items should contain the session ID, start/end times, energy used, estimate quality, and gap count. No endpoint may control the inverter.
+For auditability, `GET /api/outage-sessions?limit=N` returns `{ "sessions": [...] }` with completed sessions, newest first (default limit 20, maximum 100). Each item includes the session ID, start/end times, energy used, estimate status/reason, and gap count. A malformed limit returns HTTP 400. No endpoint may control the inverter.
+
+The CLI keeps the tracker in `data/energy-state.json` by default; `ENERGY_STATE_PATH` overrides it. Each successful backend poll atomically replaces this local file with the latest session state and auditable samples. The file is ignored by Git and should be backed up if history matters. An invalid state file stops startup rather than silently resetting the energy counter. API GETs never write it.
 
 ## Backend calculation and persistence rules
 
-1. Detect a grid transition only from validated, quality-OK evidence. Make voltage thresholds and required consecutive samples configurable. If the mapping is still unverified, expose that confidence and avoid claiming a definitive utility outage. `unknown` must not be silently treated as `absent`.
-2. Start one outage session on a confirmed `present -> absent` transition; close it on a confirmed `absent -> present` transition. Persist the session and its samples locally so a backend restart does not silently reset energy used. If startup begins while grid is absent, mark the beginning and initial energy as unknown unless recovered from persisted evidence.
+1. Detect a grid transition only from validated, quality-OK evidence. The initial candidate thresholds are <=30 V for absent and >=180 V for present, with two consecutive samples required. Configure them with `GRID_ABSENT_MAX_V`, `GRID_PRESENT_MIN_V`, and `GRID_CONFIRMATION_SAMPLES`. Intermediate/invalid values are `unknown`. These thresholds are provisional, not a verified utility detector; the response preserves the mapping confidence and marks estimates uncertain while source mappings remain unverified.
+2. Start one outage session on a confirmed `present -> absent` transition; close it on a confirmed `absent -> present` transition. The recorded start/end time is the first sample of the consecutively confirmed transition, not the exact physical switch instant. Persist the session and its samples locally so a backend restart does not silently reset energy used. If startup begins while grid is absent, mark the beginning and initial energy as unknown unless recovered from persisted evidence.
+   While a return-to-grid transition is pending confirmation, remaining Wh/h are temporarily unavailable rather than shown as if battery discharge certainly continues.
 3. Persist source samples with timestamps, output power, grid voltage, battery voltage, source quality/confidence, and any available battery/PV/grid power. Deduplicate timestamps and mark gaps; never fill a long gap as if the previous load were known. Keep raw evidence or references sufficient to audit aggregates.
-4. Integrate quality-OK **output AC power over actual sample timestamps** (for example trapezoidal W x hours) to get `energyUsedWh`. Do not integrate on frontend refreshes. No charging term is needed for this battery during an outage. If a different source is later added, revise this model instead of silently applying it.
+4. Integrate quality-OK **output AC power over actual sample timestamps** using trapezoidal W x hours to get `energyUsedWh`. Do not integrate on frontend refreshes. Intervals over 60 seconds or with missing/invalid samples are not filled; `gapCount` increases and remaining Wh/h become unavailable. No charging term is needed for this battery during an outage. If a different source is later added, revise this model instead of silently applying it.
 5. On a confirmed outage transition with the user-confirmed full pack, initialize the usable AC budget to the **2,050-2,300 Wh range**. For each bound, `remainingAcEnergyWh = max(0, fullPackUsableAcEnergyWh - energyUsedWh)`. Do not apply an additional inverter-efficiency deduction to this AC-side budget. If the outage transition was not observed or the full-pack assumption cannot be trusted, return null remaining-energy bounds while still reporting auditable session usage.
-6. For each bound, `runtimeRemainingHours = remainingAcEnergyWh / recentOutputPowerW` when recent output load is valid and meaningfully positive. Use a documented rolling window, cap/flag stale data, and return null for near-zero load or insufficient recent samples. Idle draw may make this optimistic; disclose it until measured or calibrated. Runtime is a projection, not a guarantee.
+6. For each bound, `runtimeRemainingHours = remainingAcEnergyWh / recentOutputPowerW` when recent output load is valid and at least 10 W. The initial rolling window is five minutes with at least two valid samples. A snapshot over 30 seconds old is stale and makes remaining Wh/h unavailable. Idle draw may make this optimistic; disclose it until measured or calibrated. Runtime is a projection, not a guarantee.
 7. Never derive remaining Wh from the inverter's reported SOC alone. Battery voltage may be shown as a separate observed field, but is not a linear energy gauge. Keep the user-provided AC capacity range and full-at-outage assumption in the response model.
 
 ## Decisions needed before implementation
