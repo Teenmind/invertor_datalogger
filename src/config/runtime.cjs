@@ -8,7 +8,9 @@ const DEFAULT_CONFIG = Object.freeze({
   pollIntervalMs: 10000,
   requestTimeoutMs: 5000,
   heartbeatDelayMs: 300,
-  interBlockDelayMs: 350
+  interBlockDelayMs: 350,
+  apiHost: '127.0.0.1',
+  apiPort: 8080
 });
 
 function loadRuntimeConfig(env = process.env) {
@@ -20,7 +22,9 @@ function loadRuntimeConfig(env = process.env) {
     pollIntervalMs: Number(env.INVERTER_POLL_INTERVAL_MS || DEFAULT_CONFIG.pollIntervalMs),
     requestTimeoutMs: Number(env.INVERTER_REQUEST_TIMEOUT_MS || DEFAULT_CONFIG.requestTimeoutMs),
     heartbeatDelayMs: DEFAULT_CONFIG.heartbeatDelayMs,
-    interBlockDelayMs: DEFAULT_CONFIG.interBlockDelayMs
+    interBlockDelayMs: DEFAULT_CONFIG.interBlockDelayMs,
+    apiHost: env.READINGS_API_HOST || DEFAULT_CONFIG.apiHost,
+    apiPort: Number(env.READINGS_API_PORT || DEFAULT_CONFIG.apiPort)
   };
 
   if (!Number.isInteger(config.pollIntervalMs) || config.pollIntervalMs < 1000) {
