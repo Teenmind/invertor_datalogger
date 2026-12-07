@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { BATTERY_MODEL, createEnergyProjection } = require('./energy-projection.cjs');
+const { BATTERY_MODEL, createEnergyProjection, deriveGridPresence } = require('./energy-projection.cjs');
 
 function measurement(snapshot, register) {
   return snapshot?.measurements?.find(item => item.register === register) || null;
@@ -17,7 +17,7 @@ function parseTimestamp(timestamp) {
   return Number.isFinite(value) ? value : null;
 }
 
-function createEnergySessionTracker({ sampleStore, sessionStore, model = BATTERY_MODEL, recentWindowSeconds = 300, maxGapSeconds = 120 }) {
+function createEnergySessionTracker({ sampleStore, sessionStore, model = BATTERY_MODEL, recentWindowSeconds = 300, maxGapSeconds = 120, assumeFullOnStartup = false }) {
   let previous = null;
   let activeSession = null;
 
@@ -55,8 +55,12 @@ function createEnergySessionTracker({ sampleStore, sessionStore, model = BATTERY
           : { min: null, max: null },
         currentOutputPowerW: outputPower(snapshot),
         recentOutputPowerW: recentPowerW,
-        estimateStatus: recentPowerW > 0 ? 'available' : 'insufficient_inputs',
-        reason: recentPowerW > 0 ? null : 'no_recent_positive_load',
+        estimateStatus: activeSession.startReason === 'startup_full_pack_assumption'
+          ? 'uncertain'
+          : recentPowerW > 0 ? 'available' : 'insufficient_inputs',
+        reason: activeSession.startReason === 'startup_full_pack_assumption'
+          ? activeSession.startReason
+          : recentPowerW > 0 ? null : 'no_recent_positive_load',
         model,
         lastCalculatedAt: snapshot.timestamp
       }
@@ -67,11 +71,21 @@ function createEnergySessionTracker({ sampleStore, sessionStore, model = BATTERY
     const timestampMs = parseTimestamp(snapshot.timestamp);
     const sample = {
       timestamp: snapshot.timestamp,
-      gridPresence: snapshot.gridPresence || 'unknown',
+      gridPresence: snapshot.gridPresence || deriveGridPresence(snapshot).presence,
       outputPowerW: outputPower(snapshot),
       quality: snapshot.status === 'ok' ? 'ok' : 'unavailable'
     };
     sampleStore.append(sample);
+
+    if (!previous && sample.gridPresence === 'absent' && assumeFullOnStartup) {
+      activeSession = {
+        id: crypto.randomUUID(),
+        startedAt: sample.timestamp,
+        startReason: 'startup_full_pack_assumption',
+        energyUsedWh: 0,
+        samples: []
+      };
+    }
 
     if (previous && activeSession && timestampMs !== null && previous.timestampMs !== null) {
       const gapSeconds = (timestampMs - previous.timestampMs) / 1000;
@@ -84,6 +98,7 @@ function createEnergySessionTracker({ sampleStore, sessionStore, model = BATTERY
       activeSession = {
         id: crypto.randomUUID(),
         startedAt: sample.timestamp,
+        startReason: 'confirmed_grid_transition',
         energyUsedWh: 0,
         samples: []
       };

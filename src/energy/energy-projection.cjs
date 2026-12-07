@@ -23,16 +23,40 @@ function observedValue(measurement) {
   return measurement.value;
 }
 
+function deriveGridPresence(snapshot) {
+  const voltage = findMeasurement(snapshot, 202);
+  const frequency = findMeasurement(snapshot, 203);
+  if (voltage?.quality !== 'ok' || frequency?.quality !== 'ok') {
+    return { presence: 'unknown', confidence: 'provisional', reason: 'grid_measurement_unavailable' };
+  }
+
+  const voltageValue = Number(voltage.value);
+  const frequencyValue = Number(frequency.value);
+  if (!Number.isFinite(voltageValue) || !Number.isFinite(frequencyValue)) {
+    return { presence: 'unknown', confidence: 'provisional', reason: 'grid_measurement_invalid' };
+  }
+  if (voltageValue >= 180 && frequencyValue >= 45) {
+    return { presence: 'present', confidence: 'provisional', reason: 'voltage_frequency_heuristic' };
+  }
+  if (voltageValue === 0 && frequencyValue === 0) {
+    return { presence: 'absent', confidence: 'provisional', reason: 'zero_voltage_frequency_heuristic' };
+  }
+  return { presence: 'unknown', confidence: 'provisional', reason: 'grid_values_inconsistent' };
+}
+
 function createEnergyProjection(snapshot) {
   const gridVoltage = findMeasurement(snapshot, 202);
   const gridFrequency = findMeasurement(snapshot, 203);
   const batteryVoltage = findMeasurement(snapshot, 215);
   const gridVoltageV = observedValue(gridVoltage);
+  const gridPresence = deriveGridPresence(snapshot);
 
   return {
     timestamp: snapshot?.timestamp || null,
     grid: {
-      presence: 'unknown',
+      presence: gridPresence.presence,
+      presenceConfidence: gridPresence.confidence,
+      presenceReason: gridPresence.reason,
       voltageV: gridVoltageV,
       frequencyHz: observedValue(gridFrequency),
       inputPowerW: null,
@@ -49,4 +73,4 @@ function createEnergyProjection(snapshot) {
   };
 }
 
-module.exports = { BATTERY_MODEL, createEnergyProjection };
+module.exports = { BATTERY_MODEL, createEnergyProjection, deriveGridPresence };

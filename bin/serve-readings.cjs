@@ -17,7 +17,8 @@ async function main() {
   const dataDirectory = process.env.INVERTER_DATA_DIR || path.resolve(__dirname, '..', 'data');
   const energyTracker = createEnergySessionTracker({
     sampleStore: createJsonlStore(path.join(dataDirectory, 'energy-samples.jsonl')),
-    sessionStore: createJsonlStore(path.join(dataDirectory, 'outage-sessions.jsonl'))
+    sessionStore: createJsonlStore(path.join(dataDirectory, 'outage-sessions.jsonl')),
+    assumeFullOnStartup: config.assumeFullOnStartup
   });
   const api = createReadOnlyApiServer({
     store,

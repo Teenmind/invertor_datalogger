@@ -9,6 +9,7 @@ Status: proposed contract; not implemented. This document specifies data the rea
 - The backend's default inverter poll delay is 10 seconds **after a poll completes**; the frontend may check the cached API every 3 seconds.
 - Current candidate fields include `SMG grid voltage` (202), `SMG grid frequency` (203), `SMG output power` (213), and `SMG battery voltage` (215). Their mapping confidence is `unknown`.
 - There is no verified grid input power (W), battery current/power (A/W), or reliable battery SOC in the current snapshot. Voltage alone cannot be converted into grid power.
+- Grid presence may use a clearly labeled provisional heuristic: plausible voltage/frequency means `present`, both valid zero values mean `absent`, and inconsistent/missing values mean `unknown`. This is an estimate until the register semantics are independently confirmed.
 - The existing backend plan `docs/plans/02-battery-energy-statistics.md` covers the energy-integration concept. This contract adds the API and outage-session semantics needed by the frontend.
 
 ## Confirmed battery model and session assumptions
