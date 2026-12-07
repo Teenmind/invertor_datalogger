@@ -71,6 +71,8 @@ than presenting a false precision value.
 The API also accepts a manual pre-observation average-load backfill when the
 backend starts after an outage has begun. The request and replacement behavior
 are documented in the [energy API contract](../api/energy-contract.md).
+It also exposes detected outage sample gaps and accepts a replaceable manual
+average-load estimate for an exact gap interval.
 
 ## Acceptance criteria
 

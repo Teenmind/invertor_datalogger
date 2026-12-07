@@ -13,7 +13,7 @@ function createPoller({ blocks, readBlock, intervalMs = 10000, onSnapshot, onErr
       const values = await readBlock(block);
       for (const [address, value] of values) registers.set(address, value);
     }
-    onSnapshot?.(registers);
+    await onSnapshot?.(registers);
     return registers;
   }
 

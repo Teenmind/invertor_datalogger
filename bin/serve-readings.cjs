@@ -8,6 +8,7 @@ const { createReadOnlyApiServer } = require('../src/api/server.cjs');
 const { createEybondClient } = require('../src/transport/eybond-client.cjs');
 const { createReadingsService } = require('../src/runtime/readings-service.cjs');
 const { createFileEnergyStore } = require('../src/energy/file-store.cjs');
+const { createSnapshotJournal } = require('../src/persistence/snapshot-journal.cjs');
 
 async function main() {
   const config = loadRuntimeConfig();
@@ -18,8 +19,10 @@ async function main() {
       gridAbsentMaxV: config.gridAbsentMaxV,
       gridPresentMinV: config.gridPresentMinV,
       confirmationSamples: config.gridConfirmationSamples
-    }
+    },
+    checkpointIntervalMs: config.energyCheckpointIntervalMs
   });
+  const journal = createSnapshotJournal({ directory: config.snapshotJournalDirectory });
   const api = createReadOnlyApiServer({
     store,
     energy,
@@ -30,9 +33,15 @@ async function main() {
     client: createEybondClient(config),
     store,
     energy,
+    journal,
     mappings: loadMappings(),
     intervalMs: config.pollIntervalMs
   });
+
+  const recovery = await service.restore();
+  if (recovery.recoveredCount || recovery.truncatedTailCount) {
+    console.log(`[RECOVERY] replayed=${recovery.recoveredCount} skipped=${recovery.skippedCount} truncatedTail=${recovery.truncatedTailCount}`);
+  }
 
   await api.start();
   console.log(`[API] http://${config.apiHost}:${config.apiPort}`);
@@ -46,7 +55,7 @@ async function main() {
     console.log('[API] GET /api/outage-sessions');
     await new Promise(resolve => process.once('SIGINT', resolve));
   } finally {
-    service.stop();
+    await service.stop();
     await api.stop();
   }
 }

@@ -36,7 +36,8 @@ The API listens on `127.0.0.1:8080` by default. Configure it with
 
 It serves cached `GET /api/readings`, `GET /api/health`, `GET /api/energy`, and
 `GET /api/outage-sessions?limit=N`, plus `POST /api/outage-sessions/backfill` for
-a manual pre-observation outage estimate. The energy endpoint distinguishes
+a manual pre-observation outage estimate and `POST /api/outage-sessions/gap-estimates`
+to fill a recorded outage gap with a manual average load. The energy endpoint distinguishes
 city-grid house supply from inverter-battery house supply. It estimates outage
 AC Wh used and remaining Wh/runtime ranges for the documented 25.6 V, 100 Ah
 LiFePO4 pack. It does not derive capacity from the inverter's reported SOC.
@@ -51,19 +52,31 @@ grid-presence thresholds can be configured with `GRID_ABSENT_MAX_V` (30 V),
 `GRID_PRESENT_MIN_V` (180 V), and `GRID_CONFIRMATION_SAMPLES` (2). These and
 the underlying register mappings remain provisional. No API GET polls the logger.
 
+Every successful poll is also appended to an hourly JSONL journal under
+`data/snapshots/` by default. Startup replays records newer than the energy
+checkpoint and restores the latest cached reading before the API listens. Set
+`SNAPSHOT_JOURNAL_DIRECTORY` to change the journal location and
+`ENERGY_CHECKPOINT_INTERVAL_MS` to adjust the energy checkpoint interval
+(default: 60 seconds). Journal records are synced to disk per poll. The journal
+does not contain readings from periods when the backend or logger connection
+was unavailable; those intervals remain gaps rather than invented values.
+
 ## Documentation
 
 - [Architecture overview](./docs/architecture/overview.md)
 - [Protocol boundary](./docs/protocol/eybond-transport.md)
 - [Register mapping policy](./docs/protocol/register-mappings.md)
 - [Backend roadmap](./docs/plans/00-roadmap.md)
+- [Snapshot journal and restart recovery](./docs/plans/03-snapshot-recovery.md)
 
 ## Repository workflow
 
 - `master` is the release/stable branch.
 - `dev` is the integration branch and the only target for feature pull requests.
-- Each task is developed on a dedicated `feature/<short-name>` branch created
-  from `dev`.
+- Every new task starts from the latest `dev`: switch to `dev`, pull/fetch and
+  fast-forward it from `origin/dev`, then create a dedicated
+  `feature/<short-name>` branch from that updated `dev` before making changes.
+- Do not start new work from another feature branch or an outdated local `dev`.
 - Commits should stay focused on one feature or refactoring step.
 - Merge feature branches into `dev` only after tests pass and live-device
   changes have been explicitly reviewed.

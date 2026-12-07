@@ -14,6 +14,8 @@ const DEFAULT_CONFIG = Object.freeze({
   apiHost: '127.0.0.1',
   apiPort: 8080,
   energyStatePath: path.resolve(__dirname, '../../data/energy-state.json'),
+  snapshotJournalDirectory: path.resolve(__dirname, '../../data/snapshots'),
+  energyCheckpointIntervalMs: 60000,
   gridAbsentMaxV: 30,
   gridPresentMinV: 180,
   gridConfirmationSamples: 2
@@ -32,6 +34,8 @@ function loadRuntimeConfig(env = process.env) {
     apiHost: env.READINGS_API_HOST || DEFAULT_CONFIG.apiHost,
     apiPort: Number(env.READINGS_API_PORT || DEFAULT_CONFIG.apiPort),
     energyStatePath: env.ENERGY_STATE_PATH || DEFAULT_CONFIG.energyStatePath,
+    snapshotJournalDirectory: env.SNAPSHOT_JOURNAL_DIRECTORY || DEFAULT_CONFIG.snapshotJournalDirectory,
+    energyCheckpointIntervalMs: Number(env.ENERGY_CHECKPOINT_INTERVAL_MS || DEFAULT_CONFIG.energyCheckpointIntervalMs),
     gridAbsentMaxV: Number(env.GRID_ABSENT_MAX_V ?? DEFAULT_CONFIG.gridAbsentMaxV),
     gridPresentMinV: Number(env.GRID_PRESENT_MIN_V ?? DEFAULT_CONFIG.gridPresentMinV),
     gridConfirmationSamples: Number(env.GRID_CONFIRMATION_SAMPLES ?? DEFAULT_CONFIG.gridConfirmationSamples)
@@ -39,6 +43,10 @@ function loadRuntimeConfig(env = process.env) {
 
   if (!Number.isInteger(config.pollIntervalMs) || config.pollIntervalMs < 1000) {
     throw new RangeError('INVERTER_POLL_INTERVAL_MS must be at least 1000');
+  }
+
+  if (!Number.isInteger(config.energyCheckpointIntervalMs) || config.energyCheckpointIntervalMs < 10000) {
+    throw new RangeError('ENERGY_CHECKPOINT_INTERVAL_MS must be at least 10000');
   }
 
   if (!Number.isFinite(config.gridAbsentMaxV) || config.gridAbsentMaxV < 0

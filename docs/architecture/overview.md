@@ -14,6 +14,7 @@ register definitions -----------------> measurements
 - `src/transport/` will contain network adapters. It is the only place allowed
   to perform UDP/TCP I/O.
 - `src/measurements/` will contain named register mappings and scaling rules.
+- `src/persistence/` contains local durable snapshot journaling and recovery.
 - `tests/` contains offline tests for pure modules.
 - `docs/` records protocol knowledge and operational constraints.
 

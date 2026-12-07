@@ -23,34 +23,50 @@ function writeStateAtomically(filePath, state) {
   }
 }
 
-function createFileEnergyStore({ filePath, config } = {}) {
+function createFileEnergyStore({ filePath, config, checkpointIntervalMs = 60000 } = {}) {
   if (typeof filePath !== 'string' || !filePath.trim()) throw new TypeError('energy state file path is required');
+  if (!Number.isInteger(checkpointIntervalMs) || checkpointIntervalMs < 10000) {
+    throw new RangeError('checkpointIntervalMs must be at least 10000');
+  }
   const savedState = fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : undefined;
   let tracker = createEnergyTracker({ state: savedState, config });
+  let lastCheckpointAt = savedState === undefined ? 0 : Date.now();
+
+  function checkpoint() {
+    writeStateAtomically(filePath, tracker.exportState());
+    lastCheckpointAt = Date.now();
+  }
 
   return {
     recordSnapshot(snapshot) {
-      const previousState = tracker.exportState();
       if (!tracker.recordSnapshot(snapshot)) return false;
-      try {
-        writeStateAtomically(filePath, tracker.exportState());
-      } catch (error) {
-        tracker = createEnergyTracker({ state: previousState, config });
-        throw error;
-      }
+      if (Date.now() - lastCheckpointAt >= checkpointIntervalMs) checkpoint();
       return true;
     },
     addManualBackfill(input) {
       const previousState = tracker.exportState();
       const result = tracker.addManualBackfill(input);
       try {
-        writeStateAtomically(filePath, tracker.exportState());
+        checkpoint();
       } catch (error) {
         tracker = createEnergyTracker({ state: previousState, config });
         throw error;
       }
       return result;
     },
+    addManualGapEstimate(input) {
+      const previousState = tracker.exportState();
+      const result = tracker.addManualGapEstimate(input);
+      try {
+        checkpoint();
+      } catch (error) {
+        tracker = createEnergyTracker({ state: previousState, config });
+        throw error;
+      }
+      return result;
+    },
+    checkpoint,
+    getLastSnapshotAt: () => tracker.getLastSnapshotAt(),
     getEnergy(now) { return tracker.getEnergy(now); },
     getSessions(limit) { return tracker.getSessions(limit); }
   };
