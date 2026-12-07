@@ -6,7 +6,8 @@ small and testable:
 1. **Protocol and mapping verification** — current phase
 2. **Read-only live readings** — [plan 01](./01-live-inverter-readings.md)
 3. **Battery energy statistics** — [plan 02](./02-battery-energy-statistics.md)
-4. **Control features** — separate future design; not included in monitoring
+4. **Snapshot persistence and restart recovery** — [plan 03](./03-snapshot-recovery.md)
+5. **Control features** — separate future design; not included in monitoring
    work
 
 The monitoring and statistics tasks should consume a shared normalized snapshot

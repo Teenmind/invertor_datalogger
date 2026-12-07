@@ -6,6 +6,13 @@ Status: implemented on `feature/grid-energy-contract`; live grid-present reading
 
 - `GET /api/readings` serves the latest normalized snapshot from an in-memory store. It does not poll the inverter on each HTTP request.
 - `GET /api/health` exposes the last snapshot timestamp and any poll error.
+- Successful normalized snapshots are journaled locally. On restart, records
+  newer than the energy checkpoint are replayed and the latest saved snapshot
+  hydrates the existing `/api/readings` response before the API listens. No new
+  frontend endpoint or response field is required. The saved timestamp remains
+  the timestamp of the actual observation; replay does not imply a new reading.
+- Backend or logger downtime cannot produce readings. Resume with the first new
+  poll after recovery and preserve the unobserved interval as a data gap.
 - The backend's default inverter poll delay is 10 seconds **after a poll completes**; the frontend may check the cached API every 3 seconds.
 - Current candidate fields include `SMG grid voltage` (202), `SMG grid frequency` (203), `SMG output power` (213), and `SMG battery voltage` (215). Their mapping confidence is `unknown`.
 - There is no verified grid input power (W), battery current/power (A/W), or reliable battery SOC in the current snapshot. Voltage alone cannot be converted into grid power.
@@ -81,6 +88,7 @@ When an outage session exists, `outageSession` is:
   "recentOutputPowerW": null,
   "estimateStatus": "insufficient_inputs",
   "reason": "outage_transition_not_observed",
+  "gaps": [],
   "model": {
     "batteryChemistry": "LiFePO4",
     "nominalVoltageV": 25.6,
@@ -97,9 +105,9 @@ When an outage session exists, `outageSession` is:
 }
 ```
 
-Nullable numeric fields are intentionally nullable; do not replace missing estimates with zero. `energyUsedWh` means estimated AC energy delivered to the output load during this outage, not directly measured battery DC discharge. The `min`/`max` values preserve the uncertain usable-AC range. `presence` is `present | absent | unknown`. `estimateStatus` is `available | stale | insufficient_inputs | uncertain`. `quality` and `confidence` should retain the backend's provenance semantics. All timestamps are UTC ISO 8601. Powers use W, energies use Wh, and runtime uses hours.
+Nullable numeric fields are intentionally nullable; do not replace missing estimates with zero. Each gap item has `from`, `to`, `reason`, `source`, `averageLoadW`, `energyUsedWh`, `note`, and `updatedAt`; `energyUsedWh: null` means it has not been manually estimated. `energyUsedWh` means estimated AC energy delivered to the output load during this outage, not directly measured battery DC discharge. The `min`/`max` values preserve the uncertain usable-AC range. `presence` is `present | absent | unknown`. `estimateStatus` is `available | stale | insufficient_inputs | uncertain`. `quality` and `confidence` should retain the backend's provenance semantics. All timestamps are UTC ISO 8601. Powers use W, energies use Wh, and runtime uses hours.
 
-For auditability, `GET /api/outage-sessions?limit=N` returns `{ "sessions": [...] }` with completed sessions, newest first (default limit 20, maximum 100). Each item includes the session ID, start/end times, energy used, estimate status/reason, and gap count. A malformed limit returns HTTP 400. No endpoint may control the inverter.
+For auditability, `GET /api/outage-sessions?limit=N` returns `{ "sessions": [...] }` with completed sessions, newest first (default limit 20, maximum 100). Each item includes the session ID, start/end times, energy used, estimate status/reason, gap count, and recorded gap intervals. Active outage gaps are included in `/api/energy` as well. A malformed limit returns HTTP 400. No endpoint may control the inverter.
 
 ### Manual outage backfill
 
@@ -138,6 +146,41 @@ limited to a 7-day backfill, average load from 0 to 10,000 W, and a 500-characte
 note. The endpoint returns `409` unless the backend has confirmed an active
 outage, `400` for invalid fields, and `415` for non-JSON content.
 
+### Manual estimate for a recorded outage gap
+
+When polling resumes after a gap during an observed outage, FE can submit the
+user's cloud-app average load for that exact interval:
+
+```http
+POST /api/outage-sessions/gap-estimates
+Content-Type: application/json
+```
+
+```json
+{
+  "sessionId": "opaque-session-id",
+  "from": "2026-12-07T15:00:00.000Z",
+  "to": "2026-12-07T15:20:00.000Z",
+  "averageLoadW": 300,
+  "note": "Cloud app average for this interval"
+}
+```
+
+`from` and `to` must exactly match a gap returned by `/api/energy` or
+`/api/outage-sessions`; arbitrary or overlapping intervals are rejected to
+prevent double-counting observed energy. Energy is estimated as
+`averageLoadW × intervalHours`. Re-submitting the same gap replaces its prior
+estimate rather than adding it again. The estimate is persisted immediately,
+retains its source, average, interval, note, and update time, and is marked
+uncertain. Once every recorded gap is filled, the session's remaining Wh/runtime
+can be recalculated if its starting energy and other required inputs are known.
+The historical `gapCount` remains a count of intervals that had missing data;
+the per-gap records show which are now estimated. Unknown intervals without
+observed start/end boundaries remain unresolved and cannot be filled through
+this endpoint. Invalid fields return `400`, an unknown session returns `404`,
+an interval that is not a recorded gap returns `409`, and non-JSON requests
+return `415`.
+
 The CLI keeps the tracker in `data/energy-state.json` by default; `ENERGY_STATE_PATH` overrides it. Each successful backend poll atomically replaces this local file with the latest session state and auditable samples. The file is ignored by Git and should be backed up if history matters. An invalid state file stops startup rather than silently resetting the energy counter. API GETs never write it.
 
 ## Backend calculation and persistence rules
@@ -146,11 +189,12 @@ The CLI keeps the tracker in `data/energy-state.json` by default; `ENERGY_STATE_
 2. Start one outage session on a confirmed `present -> absent` transition; close it on a confirmed `absent -> present` transition. The recorded start/end time is the first sample of the consecutively confirmed transition, not the exact physical switch instant. Persist the session and its samples locally so a backend restart does not silently reset energy used. If startup begins while grid is absent, mark the beginning and initial energy as unknown unless recovered from persisted evidence.
    While a return-to-grid transition is pending confirmation, remaining Wh/h are temporarily unavailable rather than shown as if battery discharge certainly continues.
 3. Persist source samples with timestamps, output power, grid voltage, battery voltage, source quality/confidence, and any available battery/PV/grid power. Deduplicate timestamps and mark gaps; never fill a long gap as if the previous load were known. Keep raw evidence or references sufficient to audit aggregates.
-4. Integrate quality-OK **output AC power over actual sample timestamps** using trapezoidal W x hours to get `energyUsedWh`. Do not integrate on frontend refreshes. Intervals over 60 seconds or with missing/invalid samples are not filled; `gapCount` increases and remaining Wh/h become unavailable. No charging term is needed for this battery during an outage. If a different source is later added, revise this model instead of silently applying it.
+4. Integrate quality-OK **output AC power over actual sample timestamps** using trapezoidal W x hours to get `energyUsedWh`. Do not integrate on frontend refreshes. Intervals over 60 seconds or with missing/invalid samples are not automatically filled; record their exact boundaries and make remaining Wh/h unavailable until the user supplies a manual average for every fillable gap. Such estimates remain labeled uncertain. No charging term is needed for this battery during an outage. If a different source is later added, revise this model instead of silently applying it.
 5. On a confirmed outage transition with the user-confirmed full pack, initialize the usable AC budget to the **2,050-2,300 Wh range**. For each bound, `remainingAcEnergyWh = max(0, fullPackUsableAcEnergyWh - energyUsedWh)`. Do not apply an additional inverter-efficiency deduction to this AC-side budget. If the outage transition was not observed or the full-pack assumption cannot be trusted, return null remaining-energy bounds while still reporting auditable session usage.
 6. For each bound, `runtimeRemainingHours = remainingAcEnergyWh / recentOutputPowerW` when recent output load is valid and at least 10 W. The initial rolling window is five minutes with at least two valid samples. A snapshot over 30 seconds old is stale and makes remaining Wh/h unavailable. Idle draw may make this optimistic; disclose it until measured or calibrated. Runtime is a projection, not a guarantee.
 7. Never derive remaining Wh from the inverter's reported SOC alone. Battery voltage may be shown as a separate observed field, but is not a linear energy gauge. Keep the user-provided AC capacity range and full-at-outage assumption in the response model.
 8. A manual backfill covers only the interval before the first backend outage observation. It uses user-supplied average W and explicitly confirmed full-at-outage state, is stored as an auditable manual estimate, and is replaceable without double-counting.
+9. A manual gap estimate must match one recorded outage gap exactly; replace a prior estimate for that same gap, never add duplicate usage.
 
 ## Decisions needed before implementation
 

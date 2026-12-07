@@ -50,6 +50,17 @@ function validSession(session) {
     && typeof session.startingEnergyKnown === 'boolean'
     && typeof session.hasUnknownEnergy === 'boolean'
     && typeof session.unverifiedInputs === 'boolean'
+    && (session.nonGapUnknownEnergy === undefined || typeof session.nonGapUnknownEnergy === 'boolean')
+    && (session.gaps === undefined || (Array.isArray(session.gaps) && session.gaps.every(gap =>
+      gap && typeof gap.from === 'string' && typeof gap.to === 'string'
+      && Number.isFinite(Date.parse(gap.from)) && Number.isFinite(Date.parse(gap.to))
+      && Date.parse(gap.to) > Date.parse(gap.from)
+      && typeof gap.reason === 'string'
+      && (gap.source === null || gap.source === 'manual_cloud_estimate')
+      && (gap.averageLoadW === null || (Number.isFinite(gap.averageLoadW) && gap.averageLoadW >= 0 && gap.averageLoadW <= 10000))
+      && (gap.energyUsedWh === null || (Number.isFinite(gap.energyUsedWh) && gap.energyUsedWh >= 0))
+      && (gap.note === null || (typeof gap.note === 'string' && gap.note.length <= 500))
+      && (gap.updatedAt === null || Number.isFinite(Date.parse(gap.updatedAt))))))
     && Number.isFinite(session.energyUsedWh) && session.energyUsedWh >= 0
     && Number.isInteger(session.gapCount) && session.gapCount >= 0;
 }
@@ -64,17 +75,74 @@ function validState(state) {
     && (state.currentSession === null || validSession(state.currentSession));
 }
 
+function migrateSession(session, config) {
+  if (!Array.isArray(session.gaps)) {
+    session.gaps = [];
+    const previousGapCount = session.gapCount;
+    for (let index = 1; index < session.samples.length; index += 1) {
+      const previous = session.samples[index - 1];
+      const current = session.samples[index];
+      const elapsedMs = Date.parse(current.timestamp) - Date.parse(previous.timestamp);
+      const samplesIntegrable = Number.isFinite(previous.outputPowerW)
+        && Number.isFinite(current.outputPowerW)
+        && previous.gridPresence === 'absent' && current.gridPresence === 'absent'
+        && elapsedMs > 0 && elapsedMs <= config.maxSampleGapMs;
+      if (!samplesIntegrable && elapsedMs > 0) {
+        session.gaps.push({
+          from: previous.timestamp,
+          to: current.timestamp,
+          reason: current.outputPowerW === null || current.gridPresence !== 'absent'
+            ? 'invalid_sample' : 'sample_gap',
+          source: null,
+          averageLoadW: null,
+          energyUsedWh: null,
+          note: null,
+          updatedAt: null
+        });
+      }
+    }
+    session.nonGapUnknownEnergy = Boolean(session.hasUnknownEnergy)
+      && (session.gaps.length === 0 || previousGapCount > session.gaps.length);
+    session.gapCount = Math.max(previousGapCount, session.gaps.length);
+  } else if (typeof session.nonGapUnknownEnergy !== 'boolean') {
+    session.nonGapUnknownEnergy = Boolean(session.hasUnknownEnergy);
+  }
+}
+
 function createSession(id, timestamp, startingEnergyKnown) {
   return {
     id, startedAt: timestamp, endedAt: null, startingEnergyKnown,
-    energyUsedWh: 0, gapCount: 0, hasUnknownEnergy: false, unverifiedInputs: false,
+    energyUsedWh: 0, gapCount: 0, hasUnknownEnergy: false, nonGapUnknownEnergy: false,
+    unverifiedInputs: false, gaps: [],
     samples: [], lastIntegrableSample: null, pendingGridReturnAt: null, lastCalculatedAt: timestamp,
     manualBackfill: null
   };
 }
 
+function addUnknownGap(session, from, to, reason) {
+  const durationMs = Date.parse(to) - Date.parse(from);
+  if (!(durationMs > 0)) {
+    session.nonGapUnknownEnergy = true;
+    session.hasUnknownEnergy = true;
+    return;
+  }
+  if (session.gaps.some(gap => gap.from === from && gap.to === to)) return;
+  session.gaps.push({
+    from,
+    to,
+    reason,
+    source: null,
+    averageLoadW: null,
+    energyUsedWh: null,
+    note: null,
+    updatedAt: null
+  });
+  session.gapCount += 1;
+  session.hasUnknownEnergy = true;
+}
+
 function addSessionSample(session, sample, config) {
-  const previous = session.lastIntegrableSample;
+  const previousObservation = session.samples.at(-1);
   session.samples.push(sample);
   session.lastCalculatedAt = sample.timestamp;
   if (sample.gridConfidence !== 'verified' || sample.outputConfidence !== 'verified') {
@@ -82,22 +150,25 @@ function addSessionSample(session, sample, config) {
   }
 
   if (sample.outputPowerW === null || sample.gridPresence !== 'absent') {
+    if (previousObservation) addUnknownGap(session, previousObservation.timestamp, sample.timestamp, 'invalid_sample');
+    else {
+      session.nonGapUnknownEnergy = true;
+      session.hasUnknownEnergy = true;
+    }
     session.lastIntegrableSample = null;
-    session.hasUnknownEnergy = true;
-    session.gapCount += 1;
     return;
   }
 
+  const previous = session.lastIntegrableSample;
   if (previous) {
     const elapsedMs = Date.parse(sample.timestamp) - Date.parse(previous.timestamp);
     if (elapsedMs > 0 && elapsedMs <= config.maxSampleGapMs) {
       session.energyUsedWh += ((previous.outputPowerW + sample.outputPowerW) / 2) * elapsedMs / 3600000;
     } else {
-      session.hasUnknownEnergy = true;
-      session.gapCount += 1;
+      addUnknownGap(session, previous.timestamp, sample.timestamp, 'sample_gap');
     }
-  } else if (session.samples.length > 1) {
-    session.hasUnknownEnergy = true;
+  } else if (previousObservation) {
+    addUnknownGap(session, previousObservation.timestamp, sample.timestamp, 'sample_gap');
   }
   session.lastIntegrableSample = { timestamp: sample.timestamp, outputPowerW: sample.outputPowerW };
 }
@@ -136,6 +207,8 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
   if (!validState(state)) {
     throw new Error('unsupported or invalid energy state file');
   }
+  state.completedSessions.forEach(session => migrateSession(session, config));
+  if (state.currentSession) migrateSession(state.currentSession, config);
 
   function recordSnapshot(snapshot) {
     const timestampMs = Date.parse(snapshot?.timestamp);
@@ -191,10 +264,9 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
           if (firstSample.timestamp !== sample.timestamp) addSessionSample(state.currentSession, firstSample, config);
         } else if (observed === 'present' && state.currentSession) {
           const returnAt = state.currentSession.pendingGridReturnAt ?? snapshot.timestamp;
-          const lastAt = state.currentSession.lastIntegrableSample?.timestamp;
+          const lastAt = state.currentSession.samples.at(-1)?.timestamp;
           if (lastAt && Date.parse(returnAt) - Date.parse(lastAt) > config.maxSampleGapMs) {
-            state.currentSession.hasUnknownEnergy = true;
-            state.currentSession.gapCount += 1;
+            addUnknownGap(state.currentSession, lastAt, returnAt, 'sample_gap');
           }
           state.currentSession.endedAt = returnAt;
           state.completedSessions.push(state.currentSession);
@@ -210,8 +282,6 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         if (state.currentSession.pendingGridReturnAt) {
           state.currentSession.pendingGridReturnAt = null;
           state.currentSession.lastIntegrableSample = null;
-          state.currentSession.hasUnknownEnergy = true;
-          state.currentSession.gapCount += 1;
         }
         addSessionSample(state.currentSession, sample, config);
       }
@@ -272,6 +342,57 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     };
   }
 
+  function addManualGapEstimate(input) {
+    if (!input || typeof input !== 'object'
+      || typeof input.sessionId !== 'string' || !input.sessionId
+      || typeof input.from !== 'string' || !Number.isFinite(Date.parse(input.from))
+      || typeof input.to !== 'string' || !Number.isFinite(Date.parse(input.to))
+      || !Number.isFinite(input.averageLoadW) || input.averageLoadW < 0 || input.averageLoadW > 10000
+      || (input.note !== undefined && (typeof input.note !== 'string' || input.note.length > 500))) {
+      const error = new Error('sessionId, valid from/to timestamps, averageLoadW (0-10000), and an optional note (up to 500 characters) are required');
+      error.statusCode = 400;
+      throw error;
+    }
+
+    const session = state.currentSession?.id === input.sessionId
+      ? state.currentSession : state.completedSessions.find(item => item.id === input.sessionId);
+    if (!session) {
+      const error = new Error('outage session not found');
+      error.statusCode = 404;
+      throw error;
+    }
+    const from = new Date(Date.parse(input.from)).toISOString();
+    const to = new Date(Date.parse(input.to)).toISOString();
+    if (Date.parse(to) <= Date.parse(from)) {
+      const error = new Error('to must be later than from');
+      error.statusCode = 400;
+      throw error;
+    }
+    const gap = session.gaps.find(item => item.from === from && item.to === to);
+    if (!gap) {
+      const error = new Error('the requested interval does not match a recorded outage data gap');
+      error.statusCode = 409;
+      throw error;
+    }
+
+    const energyUsedWh = input.averageLoadW * (Date.parse(to) - Date.parse(from)) / 3600000;
+    session.energyUsedWh += energyUsedWh - (gap.energyUsedWh || 0);
+    gap.source = 'manual_cloud_estimate';
+    gap.averageLoadW = input.averageLoadW;
+    gap.energyUsedWh = energyUsedWh;
+    gap.note = input.note?.trim() || null;
+    gap.updatedAt = new Date().toISOString();
+    session.unverifiedInputs = true;
+    session.hasUnknownEnergy = session.nonGapUnknownEnergy || session.gaps.some(item => item.energyUsedWh === null);
+
+    return {
+      applied: true,
+      sessionId: session.id,
+      gap: structuredClone(gap),
+      energy: getEnergy(state.lastSnapshotAt || Date.now())
+    };
+  }
+
   function getEnergy(now = Date.now()) {
     const nowMs = typeof now === 'number' ? now : Date.parse(now);
     if (!Number.isFinite(nowMs)) throw new TypeError('current time must be valid');
@@ -300,6 +421,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         recentOutputPowerW: stale ? null : recentPower,
         ...sessionStatus(session, state, stale, recentPower, config),
         gapCount: session.gapCount,
+        gaps: structuredClone(session.gaps),
         model: { ...MODEL, recentLoadWindowSeconds: config.recentLoadWindowMs / 1000 },
         lastCalculatedAt: session.lastCalculatedAt
       };
@@ -343,6 +465,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     return state.completedSessions.slice(-limit).reverse().map(session => ({
       id: session.id, startedAt: session.startedAt, endedAt: session.endedAt,
       energyUsedWh: session.energyUsedWh, gapCount: session.gapCount,
+      gaps: structuredClone(session.gaps),
       estimateStatus: !session.startingEnergyKnown ? 'insufficient_inputs'
         : session.hasUnknownEnergy || session.unverifiedInputs ? 'uncertain' : 'available',
       reason: !session.startingEnergyKnown ? 'outage_transition_not_observed'
@@ -351,7 +474,15 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     }));
   }
 
-  return { recordSnapshot, addManualBackfill, getEnergy, getSessions, exportState: () => structuredClone(state) };
+  return {
+    recordSnapshot,
+    addManualBackfill,
+    addManualGapEstimate,
+    getEnergy,
+    getSessions,
+    getLastSnapshotAt: () => state.lastSnapshotAt,
+    exportState: () => structuredClone(state)
+  };
 }
 
 module.exports = { MODEL, DEFAULT_CONFIG, createEnergyTracker };
