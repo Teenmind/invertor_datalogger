@@ -50,8 +50,9 @@ than presenting a false precision value.
 ## Phases
 
 1. **Persist raw snapshots** with timestamp, power, battery voltage, SOC, and
-   data quality.
-2. **Implement interval integration** with gap detection and restart handling.
+   data quality — JSONL sample persistence started.
+2. **Implement interval integration** with gap detection and restart handling —
+   timestamp-based trapezoidal integration started.
 3. **Add daily/session aggregates**: Wh consumed, average W, peak W, runtime.
 4. **Add configurable battery model** with reserve and efficiency parameters.
 5. **Add runtime estimate** using a clearly labeled recent-load window.
@@ -65,3 +66,8 @@ than presenting a false precision value.
 - Gaps and duplicate timestamps do not double-count energy.
 - Estimates are marked unavailable when load or battery data is stale.
 - Stored raw samples make every aggregate auditable.
+
+The current tracker intentionally does not start a session when the backend
+starts while grid state is `absent` or `unknown`. It requires an observed
+`present -> absent` transition. The default maximum integration gap is 120
+seconds; larger gaps are persisted but not silently converted into energy.

@@ -32,7 +32,7 @@ function createReadOnlyApiServer({ store, host = '127.0.0.1', port = 8080 }) {
     }
 
     if (request.url === '/api/energy') {
-      const projection = createEnergyProjection(store.getSnapshot());
+      const projection = store.getEnergy() || createEnergyProjection(store.getSnapshot());
       writeJson(response, store.getSnapshot() ? 200 : 503, projection);
       return;
     }
