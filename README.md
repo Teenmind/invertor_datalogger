@@ -9,7 +9,12 @@ The original discovery prototype is preserved in [`eybond_test.cjs`](./eybond_te
 The refactoring work starts in [`src/`](./src) and is currently offline-testable
 only. It does not connect to the logger by default. The live-readings foundation
 now includes a normalized snapshot contract and dependency-injected poller, but
-also includes an explicit transport/CLI boundary. The CLI is not run by tests.
+also includes an explicit transport/CLI boundary. The CLI is not run by the
+offline test command below.
+
+Run offline tests with `npm test` (`npm.cmd test` in PowerShell if `npm.ps1` is
+blocked). Do **not** use bare `node --test`: automatic discovery includes the
+root `eybond_test.cjs` network diagnostic.
 
 To perform live polling manually, after confirming network and inverter safety:
 
@@ -29,14 +34,22 @@ node bin/serve-readings.cjs
 The API listens on `127.0.0.1:8080` by default. Configure it with
 `READINGS_API_HOST` and `READINGS_API_PORT`.
 
-Runtime energy samples and completed outage sessions are stored as ignored JSONL
-files under `data/` by default. Override the location with
-`INVERTER_DATA_DIR`.
+It serves cached `GET /api/readings`, `GET /api/health`, `GET /api/energy`, and
+`GET /api/outage-sessions?limit=N`, plus `POST /api/outage-sessions/backfill` for
+a manual pre-observation outage estimate. The energy endpoint distinguishes
+city-grid house supply from inverter-battery house supply. It estimates outage
+AC Wh used and remaining Wh/runtime ranges for the documented 25.6 V, 100 Ah
+LiFePO4 pack. It does not derive capacity from the inverter's reported SOC.
+Grid input power and battery charge power remain unavailable until measured.
+See the [energy API contract](./docs/api/energy-contract.md) for request/response
+fields and assumptions.
 
-If the service is intentionally started during an outage, set
-`INVERTER_ASSUME_FULL_ON_STARTUP=true` to use the configured full-pack energy
-range as an explicit starting assumption. Resulting estimates are labeled
-`uncertain`; the default is `false`.
+Outage samples and sessions persist in `data/energy-state.json` by default;
+set `ENERGY_STATE_PATH` to relocate the file. The directory is ignored by Git.
+An invalid file prevents startup so history is not silently reset. Initial
+grid-presence thresholds can be configured with `GRID_ABSENT_MAX_V` (30 V),
+`GRID_PRESENT_MIN_V` (180 V), and `GRID_CONFIRMATION_SAMPLES` (2). These and
+the underlying register mappings remain provisional. No API GET polls the logger.
 
 ## Documentation
 

@@ -5,6 +5,15 @@
 Record inverter snapshots every `X` seconds and estimate energy usage and
 remaining runtime from measured load power.
 
+The first outage-session implementation and its read-only API are specified in
+[the energy API contract](../api/energy-contract.md). The configured battery is
+a 25.6 V nominal, 100 Ah LiFePO4 pack (2,560 Wh nominal DC). The user estimates
+2,050-2,300 Wh usable on the AC side, assumes it is full when grid power fails,
+and confirms it does not charge during an outage. The first estimator therefore
+integrates AC output power against that **AC** energy range; it does not apply
+inverter-efficiency losses a second time. This remains a provisional estimate,
+especially while grid and output register mappings have unknown confidence.
+
 ## Units and model
 
 - Instantaneous load is **W** (watts).
@@ -50,24 +59,25 @@ than presenting a false precision value.
 ## Phases
 
 1. **Persist raw snapshots** with timestamp, power, battery voltage, SOC, and
-   data quality — JSONL sample persistence started.
+   data quality — durable tracker implemented.
 2. **Implement interval integration** with gap detection and restart handling —
-   timestamp-based trapezoidal integration started.
+   outage AC energy and runtime projections implemented.
 3. **Add daily/session aggregates**: Wh consumed, average W, peak W, runtime.
 4. **Add configurable battery model** with reserve and efficiency parameters.
 5. **Add runtime estimate** using a clearly labeled recent-load window.
 6. **Validate against a known load and external energy measurement** before
    relying on the estimate.
 
+The API also accepts a manual pre-observation average-load backfill when the
+backend starts after an outage has begun. The request and replacement behavior
+are documented in the [energy API contract](../api/energy-contract.md).
+
 ## Acceptance criteria
 
 - W and Wh are never displayed interchangeably.
-- A two-hour, 300 W load contributes approximately `600 Wh`, before losses.
+- A two-hour, 300 W AC output load contributes approximately `600 Wh` of AC
+  energy delivered. The configured usable AC budget already includes an
+  estimated loss allowance; do not deduct inverter efficiency again.
 - Gaps and duplicate timestamps do not double-count energy.
 - Estimates are marked unavailable when load or battery data is stale.
 - Stored raw samples make every aggregate auditable.
-
-The current tracker intentionally does not start a session when the backend
-starts while grid state is `absent` or `unknown`. It requires an observed
-`present -> absent` transition. The default maximum integration gap is 120
-seconds; larger gaps are persisted but not silently converted into energy.

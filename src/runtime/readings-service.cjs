@@ -4,7 +4,7 @@ const { READ_BLOCKS } = require('./poll-plan.cjs');
 const { createPoller } = require('./poller.cjs');
 const { createSnapshot } = require('../measurements/snapshot.cjs');
 
-function createReadingsService({ client, store, mappings, intervalMs, energyTracker = null }) {
+function createReadingsService({ client, store, energy, mappings, intervalMs }) {
   let poller;
   let identity;
 
@@ -21,7 +21,8 @@ function createReadingsService({ client, store, mappings, intervalMs, energyTrac
           deviceCode: identity.deviceCode,
           loggerId: identity.loggerId
         });
-        store.update(snapshot, energyTracker?.ingest(snapshot) || null);
+        if (energy?.recordSnapshot(snapshot) === false) return;
+        store.update(snapshot);
       },
       onError: error => store.recordError(error)
     });

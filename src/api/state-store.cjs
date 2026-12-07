@@ -2,13 +2,11 @@
 
 function createStateStore() {
   let snapshot = null;
-  let energy = null;
   let lastError = null;
 
   return {
-    update(nextSnapshot, nextEnergy = null) {
+    update(nextSnapshot) {
       snapshot = nextSnapshot;
-      energy = nextEnergy;
       lastError = null;
     },
     recordError(error) {
@@ -16,9 +14,6 @@ function createStateStore() {
     },
     getSnapshot() {
       return snapshot;
-    },
-    getEnergy() {
-      return energy;
     },
     getHealth() {
       return {
