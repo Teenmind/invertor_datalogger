@@ -6,6 +6,8 @@ const { loadMappings } = require('../src/measurements/load-mappings.cjs');
 const { createSnapshot } = require('../src/measurements/snapshot.cjs');
 const { READ_BLOCKS } = require('../src/runtime/poll-plan.cjs');
 const { createPoller } = require('../src/runtime/poller.cjs');
+const { loadRuntimeConfig } = require('../src/config/runtime.cjs');
+const { createEybondClient } = require('../src/transport/eybond-client.cjs');
 
 test('creates a normalized snapshot without network access', () => {
   const mappings = loadMappings();
@@ -40,4 +42,11 @@ test('polls blocks sequentially and does not overlap requests', async () => {
   assert.deepEqual(started, ['SMG-II telemetry', 'Device identification']);
   assert.equal(registers.get(201), 34);
   assert.equal(registers.get(171), 14);
+});
+
+test('transport modules are inert until explicitly connected', () => {
+  const config = loadRuntimeConfig({});
+  const client = createEybondClient(config);
+  assert.equal(typeof client.connectAndReadAll, 'function');
+  client.stop();
 });

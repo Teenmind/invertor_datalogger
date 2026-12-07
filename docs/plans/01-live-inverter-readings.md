@@ -21,7 +21,7 @@ logger polling -> validated frame -> raw register snapshot
    - voltage, frequency, power, battery voltage, SOC, rated power
    - raw value, normalized value, unit, timestamp, quality, mapping confidence
    - explicit `unavailable` state for zero/missing/invalid values
-2. **Build a read-only poller** — pure scheduling foundation started
+2. **Build a read-only poller** — pure scheduling and transport foundation started
    - one sequential request cycle every `X` seconds
    - no overlapping cycles
    - bounded timeout and reconnect behavior
@@ -39,10 +39,10 @@ logger polling -> validated frame -> raw register snapshot
    - stale-data indicator
    - distinguish measured, unavailable, and estimated values
 
-The current implementation deliberately stops at dependency-injected polling:
-the poller does not create sockets or know how packets are transported. A
-transport adapter and explicit runtime entry point are still required before
-live operation.
+The current implementation includes a transport adapter and explicit runtime
+entry point, but live operation remains a manual decision. The adapter is
+read-only at the Modbus level and must be tested against the real logger before
+it is used for periodic polling.
 
 ## Acceptance criteria
 
