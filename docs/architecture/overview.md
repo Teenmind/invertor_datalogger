@@ -28,14 +28,16 @@ register definitions -----------------> measurements
 5. Changes to packet format or request ordering require an ADR in
    `docs/decisions/`.
 
-## Branching rule
+## Branching and release rule
 
 Repository work follows this flow:
 
 ```text
-main <- dev <- feature/<short-name>
+master <- release promotion <- dev <- feature/<short-name>
 ```
 
-Create feature branches from `dev`, keep commits focused, and push the feature
-branch for review. Do not develop directly on `main` or `dev`. Changes involving
-live inverter communication require explicit review before merging.
+Create feature branches from `dev` and open their pull requests only against
+`dev`. Do not develop directly on `master` or `dev`. Periodically promote a
+tested `dev` state to `master` through a dedicated release promotion PR. Never
+open feature PRs directly against `master`. Changes involving live inverter
+communication require explicit review before merging.

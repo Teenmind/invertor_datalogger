@@ -30,7 +30,7 @@ logger polling -> validated frame -> raw register snapshot
    - latest snapshot only at first
    - retain raw values for diagnostics
    - include logger/device identity and protocol status
-4. **Add a small read-only HTTP/API layer**
+4. **Add a small read-only HTTP/API layer** — state store and endpoints started
    - endpoint for latest snapshot
    - endpoint for health/connection status
    - no inverter write endpoints
@@ -43,6 +43,13 @@ The current implementation includes a transport adapter and explicit runtime
 entry point, but live operation remains a manual decision. The adapter is
 read-only at the Modbus level and must be tested against the real logger before
 it is used for periodic polling.
+
+The API layer currently has no inverter dependency: it serves an injected latest
+snapshot and health state. Runtime wiring and webpage work remain separate.
+
+The explicit `serve-readings.cjs` entry point now wires the live poller to this
+state store and API. It remains a manual runtime command and is not started by
+tests or imports.
 
 ## Acceptance criteria
 

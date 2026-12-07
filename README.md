@@ -20,6 +20,15 @@ node bin/read-inverter.cjs
 The command emits one normalized JSON snapshot immediately and then once per
 `INVERTER_POLL_INTERVAL_MS` (default: 10 seconds). Stop it with `Ctrl+C`.
 
+To serve the same live snapshots through the local read-only API:
+
+```text
+node bin/serve-readings.cjs
+```
+
+The API listens on `127.0.0.1:8080` by default. Configure it with
+`READINGS_API_HOST` and `READINGS_API_PORT`.
+
 ## Documentation
 
 - [Architecture overview](./docs/architecture/overview.md)
@@ -29,13 +38,16 @@ The command emits one normalized JSON snapshot immediately and then once per
 
 ## Repository workflow
 
-- `main` is the stable baseline.
-- `dev` is the integration branch.
+- `master` is the release/stable branch.
+- `dev` is the integration branch and the only target for feature pull requests.
 - Each task is developed on a dedicated `feature/<short-name>` branch created
   from `dev`.
 - Commits should stay focused on one feature or refactoring step.
-- Push feature branches for review; merge them into `dev` only after tests pass
-  and live-device changes have been explicitly reviewed.
+- Merge feature branches into `dev` only after tests pass and live-device
+  changes have been explicitly reviewed.
+- Periodically promote a tested `dev` state to `master` through a dedicated
+  release promotion PR.
+- Never open feature PRs directly against `master`.
 
 ## Safety rule
 
