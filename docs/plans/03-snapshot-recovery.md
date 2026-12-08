@@ -61,6 +61,13 @@ complete records fail recovery rather than silently resetting history.
 - During backend downtime the API is unavailable. Process supervision and FE
   retry behavior are operational follow-ups; after restart the existing API
   contract is sufficient to serve recovered data.
+- If the logger TCP session drops while the backend remains up, polling pauses
+  and the client reissues the existing logger callback configuration and
+  heartbeat handshake with exponential backoff capped at 30 seconds. The cached
+  last reading remains available, while `/api/health` reports the poll error
+  until a new snapshot succeeds.
+- `SIGINT` and `SIGTERM` stop polling, checkpoint energy state, and close the
+  journal before the process exits.
 
 ## Configuration
 
