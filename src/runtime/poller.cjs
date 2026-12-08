@@ -10,10 +10,19 @@ function createPoller({ blocks, readBlock, intervalMs = 10000, onSnapshot, onErr
   async function pollOnce() {
     const registers = new Map();
     for (const block of blocks) {
-      const values = await readBlock(block);
+      let values;
+      try { values = await readBlock(block); }
+      catch (error) {
+        if (error && typeof error === 'object') error.pollerStage = 'transport';
+        throw error;
+      }
       for (const [address, value] of values) registers.set(address, value);
     }
-    await onSnapshot?.(registers);
+    try { await onSnapshot?.(registers); }
+    catch (error) {
+      if (error && typeof error === 'object') error.pollerStage = 'snapshot';
+      throw error;
+    }
     return registers;
   }
 

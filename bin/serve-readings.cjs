@@ -10,6 +10,19 @@ const { createReadingsService } = require('../src/runtime/readings-service.cjs')
 const { createFileEnergyStore } = require('../src/energy/file-store.cjs');
 const { createSnapshotJournal } = require('../src/persistence/snapshot-journal.cjs');
 
+function waitForShutdownSignal() {
+  return new Promise(resolve => {
+    const cleanup = () => {
+      process.removeListener('SIGINT', onSigint);
+      process.removeListener('SIGTERM', onSigterm);
+    };
+    const onSigint = () => { cleanup(); resolve('SIGINT'); };
+    const onSigterm = () => { cleanup(); resolve('SIGTERM'); };
+    process.once('SIGINT', onSigint);
+    process.once('SIGTERM', onSigterm);
+  });
+}
+
 async function main() {
   const config = loadRuntimeConfig();
   const store = createStateStore();
@@ -47,16 +60,21 @@ async function main() {
   console.log(`[API] http://${config.apiHost}:${config.apiPort}`);
 
   try {
+    const shutdownSignal = waitForShutdownSignal();
     const identity = await service.start();
-    console.log(`[LOGGER] ${identity.loggerId || 'unknown'} device=${identity.deviceCode}`);
+    if (identity) console.log(`[LOGGER] ${identity.loggerId || 'unknown'} device=${identity.deviceCode}`);
+    else console.log('[LOGGER] Not connected; reconnect attempts are scheduled');
     console.log('[API] GET /api/readings');
     console.log('[API] GET /api/health');
     console.log('[API] GET /api/energy');
     console.log('[API] GET /api/outage-sessions');
-    await new Promise(resolve => process.once('SIGINT', resolve));
+    await shutdownSignal;
   } finally {
-    await service.stop();
-    await api.stop();
+    try {
+      await service.stop();
+    } finally {
+      await api.stop();
+    }
   }
 }
 

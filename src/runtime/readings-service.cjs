@@ -5,8 +5,14 @@ const { createPoller } = require('./poller.cjs');
 const { createSnapshot } = require('../measurements/snapshot.cjs');
 
 function createReadingsService({ client, store, energy, journal, mappings, intervalMs }) {
-  let poller;
+  let poller = null;
   let identity;
+  let running = false;
+  let connecting = false;
+  let reconnectTimer = null;
+  let reconnectAttempts = 0;
+
+  const reconnectDelay = () => Math.min(1000 * (2 ** reconnectAttempts++), 30000);
 
   async function restore() {
     if (!journal) return { latestSnapshot: null, recoveredCount: 0, skippedCount: 0 };
@@ -21,9 +27,8 @@ function createReadingsService({ client, store, energy, journal, mappings, inter
     return recovery;
   }
 
-  async function start() {
-    identity = await client.connect();
-    poller = createPoller({
+  function createServicePoller() {
+    return createPoller({
       blocks: READ_BLOCKS,
       intervalMs,
       readBlock: client.readBlock,
@@ -38,16 +43,73 @@ function createReadingsService({ client, store, energy, journal, mappings, inter
         if (energy?.recordSnapshot(snapshot) === false) return;
         store.update(snapshot);
       },
-      onError: error => store.recordError(error)
+      onError: handlePollError
     });
+  }
 
-    await poller.pollOnce();
-    poller.start();
-    return identity;
+  function scheduleReconnect(error) {
+    if (!running || reconnectTimer) return;
+    poller?.stop();
+    poller = null;
+    const delayMs = reconnectDelay();
+    console.error(`[LOGGER] ${error.message}; reconnecting in ${delayMs}ms`);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      void connectAndPoll(true);
+    }, delayMs);
+  }
+
+  function handlePollError(error) {
+    store.recordError(error);
+    if (error.pollerStage === 'transport') scheduleReconnect(error);
+  }
+
+  async function connectAndPoll(isReconnect) {
+    if (!running || connecting) return;
+    connecting = true;
+    let retryError = null;
+    try {
+      identity = isReconnect && typeof client.reconnect === 'function'
+        ? await client.reconnect() : await client.connect();
+      poller = createServicePoller();
+      try {
+        await poller.pollOnce();
+      } catch (error) {
+        if (error.pollerStage === 'transport') throw error;
+        store.recordError(error);
+      }
+      if (!running) {
+        poller.stop();
+        poller = null;
+        return;
+      }
+      poller.start();
+      reconnectAttempts = 0;
+      if (isReconnect) console.log(`[LOGGER] Reconnected: ${identity.loggerId || 'unknown'} device=${identity.deviceCode}`);
+    } catch (error) {
+      retryError = error;
+      store.recordError(error);
+      poller?.stop();
+      poller = null;
+    } finally {
+      connecting = false;
+      if (retryError) scheduleReconnect(retryError);
+    }
+  }
+
+  async function start() {
+    if (running) return identity;
+    running = true;
+    await connectAndPoll(false);
+    return identity || null;
   }
 
   async function stop() {
+    running = false;
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
     poller?.stop();
+    poller = null;
     client.stop();
     try {
       energy?.checkpoint?.();

@@ -60,6 +60,10 @@ checkpoint and restores the latest cached reading before the API listens. Set
 (default: 60 seconds). Journal records are synced to disk per poll. The journal
 does not contain readings from periods when the backend or logger connection
 was unavailable; those intervals remain gaps rather than invented values.
+If the logger TCP connection drops, the API keeps serving the last cached
+snapshot while the backend reconnects with a capped delay (1 to 30 seconds).
+Stop the server with `Ctrl+C`; `SIGTERM` also triggers a checkpoint and clean
+journal close.
 
 ## Documentation
 
@@ -73,6 +77,12 @@ was unavailable; those intervals remain gaps rather than invented values.
 
 - `master` is the release/stable branch.
 - `dev` is the integration branch and the only target for feature pull requests.
+- Before continuing on the current branch, check its associated pull request and
+  verify whether it has already been merged into `dev`; do not infer PR status
+  from the local branch alone.
+- If the branch was merged, treat subsequent work as a new task: switch to the
+  latest `dev`, fetch/pull and fast-forward from `origin/dev`, then create a new
+  `feature/<short-name>` branch before making changes.
 - Every new task starts from the latest `dev`: switch to `dev`, pull/fetch and
   fast-forward it from `origin/dev`, then create a dedicated
   `feature/<short-name>` branch from that updated `dev` before making changes.
