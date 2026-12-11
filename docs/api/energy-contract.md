@@ -76,8 +76,13 @@ Both are journal-correlated mappings, clamped to zero during discharge and
 null individually when unavailable or stale. The measurement status
 "battery_measured" refers to battery power only.
 
-**battery.estimatedHoursToFull** is an estimated {min,max} range at the current
-positive battery watts, otherwise null. Taper can extend the actual time.
+**battery.estimatedHoursToFull** uses equal min/max values for a single rounded
+estimate while charging. It predicts the inverter indicating 100% for a minute,
+not a verified physical full charge. It uses the median remaining time from
+at least two uninterrupted grid periods that reached that indication, matching
+the current reported SOC and elapsed time since that level was first seen.
+It is null when stale, not charging, or lacking matching history. Dashboard
+copy should describe it as based on past charges, not the instantaneous rate.
 The tracker integrates signed DC power over actual sample intervals against
 the nominal 2,560 Wh capacity. Unknown initial charge or a missing interval
 resets the possible stored energy to 0?2,560 Wh; subsequent measurements

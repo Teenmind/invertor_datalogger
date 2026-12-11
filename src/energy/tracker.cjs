@@ -210,7 +210,56 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
   state.completedSessions.forEach(session => migrateSession(session, config));
   if (state.currentSession) migrateSession(state.currentSession, config);
 
+  // Learn elapsed time to the inverter indicating full, rather than treating
+  // its voltage-dependent SOC indication as a linear energy measurement.
+  function trackChargeTiming(snapshot) {
+    const model = state.chargeTiming ??= { lastAt: null, cycle: null, durations: {} };
+    const at = Date.parse(snapshot.timestamp);
+    if (model.lastAt !== null && at <= model.lastAt) return;
+    if (at - model.lastAt > config.maxSampleGapMs) model.cycle = null;
+    model.lastAt = at;
+    const grid = validMeasurement(snapshot, 'SMG grid voltage', 'V', 0, 300);
+    const soc = validMeasurement(snapshot, 'SMG battery SOC', '%', 0, 100)?.value;
+    if (snapshot.status !== 'ok' || !grid || grid.value < config.gridPresentMinV || !Number.isInteger(soc)) {
+      model.cycle = null;
+      return;
+    }
+    const cycle = model.cycle ??= { firstSeen: {}, fullSince: null, complete: false };
+    cycle.soc = soc;
+    if (cycle.complete) return;
+    if (soc < 100) {
+      cycle.firstSeen[soc] ??= at;
+      cycle.fullSince = null;
+      return;
+    }
+    cycle.fullSince ??= at;
+    if (at - cycle.fullSince < 60000) return;
+    cycle.complete = true;
+    for (const [level, firstAt] of Object.entries(cycle.firstSeen)) {
+      const history = model.durations[level] ??= [];
+      history.push(cycle.fullSince - firstAt);
+      if (history.length > 32) history.shift();
+    }
+  }
+
+  function estimatedHoursToFull(charge) {
+    const model = state.chargeTiming;
+    const cycle = model?.cycle;
+    if (!(charge?.watts > 0) || !cycle || model.lastAt !== Date.parse(charge.timestamp)) return null;
+    if (cycle.complete && cycle.soc === 100) return { min: 0, max: 0 };
+    if (cycle.complete) return null;
+    const elapsed = model.lastAt - cycle.firstSeen[cycle.soc];
+    const matches = (model.durations[cycle.soc] ?? [])
+      .filter(duration => duration > elapsed).sort((a, b) => a - b);
+    if (matches.length < 2) return null;
+    const mid = Math.floor(matches.length / 2);
+    const median = (matches[mid] + matches[Math.floor((matches.length - 1) / 2)]) / 2;
+    const hours = Math.max(1, Math.round((median - elapsed) / 60000)) / 60;
+    return { min: hours, max: hours };
+  }
+
   function trackBattery(snapshot) {
+    trackChargeTiming(snapshot);
     const signed = address => {
       const raw = snapshot.rawRegisters?.find(item => item.register === address)?.signed;
       return snapshot.status === 'ok' && Number.isInteger(raw) && raw >= -32768 && raw <= 32767 ? raw : null;
@@ -519,10 +568,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         confidence: state.grid.confidence
       },
       battery: {
-        estimatedHoursToFull: charge?.watts > 0 ? {
-          min: (MODEL.nominalDcEnergyWh - charge.max) / charge.watts,
-          max: (MODEL.nominalDcEnergyWh - charge.min) / charge.watts
-        } : null,
+        estimatedHoursToFull: estimatedHoursToFull(charge),
         voltageV: state.battery.voltageV,
         voltageQuality: stale && state.lastSnapshotAt ? 'stale' : state.battery.voltageQuality
       },
@@ -547,7 +593,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
   }
 
   return {
-    needsChargeReplay: () => Boolean(state.lastSnapshotAt && !state.chargeLedger?.fullAnchorVersion),
+    needsChargeReplay: () => Boolean(state.lastSnapshotAt && (!state.chargeLedger?.fullAnchorVersion || !state.chargeTiming)),
     replayBattery(snapshot) {
       if (!state.chargeLedger?.fullAnchorVersion) state.chargeLedger = null;
       const ledger = trackBattery(snapshot);
