@@ -41,7 +41,7 @@ to fill a recorded outage gap with a manual average load. The energy endpoint di
 city-grid house supply from inverter-battery house supply. It estimates outage
 AC Wh used and remaining Wh/runtime ranges for the documented 25.6 V, 100 Ah
 LiFePO4 pack. It does not derive capacity from the inverter's reported SOC.
-Grid input power and battery charge power remain unavailable until measured.
+Grid input power remains unavailable. The energy response includes battery charging watts and amps, a time-to-full range, and the observed recharge before an outage.
 See the [energy API contract](./docs/api/energy-contract.md) for request/response
 fields and assumptions.
 
@@ -56,6 +56,10 @@ Every successful poll is also appended to an hourly JSONL journal under
 `data/snapshots/` by default. Startup replays records newer than the energy
 checkpoint and restores the latest cached reading before the API listens. Set
 `SNAPSHOT_JOURNAL_DIRECTORY` to change the journal location and
+`SNAPSHOT_JOURNAL_MAX_BYTES` to change its disk cap (default: 268,435,456 bytes,
+256 MiB). When over the cap, the journal removes oldest hourly files and keeps
+the newest/current hour. Pruning is file-granular, so the cap can be exceeded
+by up to the size of the protected current-hour file.
 `ENERGY_CHECKPOINT_INTERVAL_MS` to adjust the energy checkpoint interval
 (default: 60 seconds). Journal records are synced to disk per poll. The journal
 does not contain readings from periods when the backend or logger connection
@@ -64,6 +68,20 @@ If the logger TCP connection drops, the API keeps serving the last cached
 snapshot while the backend reconnects with a capped delay (1 to 30 seconds).
 Stop the server with `Ctrl+C`; `SIGTERM` also triggers a checkpoint and clean
 journal close.
+
+Each new snapshot also includes `rawRegisters`: every register returned by the
+poll blocks, with address, block, current mapped definition (if any), unsigned
+raw value, and signed 16-bit interpretation. The poll blocks are defined in
+[`mappings/register-blocks.json`](./mappings/register-blocks.json), as a
+key/value JSON object. Existing journal rows are not backfilled with raw
+registers because those values were not persisted at the time.
+
+After collecting new grid-present and grid-absent samples, compare all raw
+addresses offline with `npm run analyze-registers` (or pass a journal directory
+after `--`). The report ranks register changes between the two grid contexts;
+use chart tooltip points to confirm a candidate's scale and meaning. It makes
+no network connection and treats unknown register addresses as raw values,
+not verified measurements.
 
 ## Documentation
 

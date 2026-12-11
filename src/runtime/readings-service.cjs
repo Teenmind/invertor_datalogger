@@ -2,7 +2,7 @@
 
 const { READ_BLOCKS } = require('./poll-plan.cjs');
 const { createPoller } = require('./poller.cjs');
-const { createSnapshot } = require('../measurements/snapshot.cjs');
+const { createSnapshot, signedInt16 } = require('../measurements/snapshot.cjs');
 
 function createReadingsService({ client, store, energy, journal, mappings, intervalMs }) {
   let poller = null;
@@ -16,13 +16,26 @@ function createReadingsService({ client, store, energy, journal, mappings, inter
 
   async function restore() {
     if (!journal) return { latestSnapshot: null, recoveredCount: 0, skippedCount: 0 };
+    const checkpoint = energy?.getLastSnapshotAt?.() || null;
+    const rebuildCharge = energy?.needsChargeReplay?.();
     const recovery = await journal.recover({
-      afterTimestamp: energy?.getLastSnapshotAt?.() || null,
+      afterTimestamp: rebuildCharge ? null : checkpoint,
       onSnapshot(snapshot) {
-        energy?.recordSnapshot(snapshot);
+        if (rebuildCharge && Date.parse(snapshot.timestamp) <= Date.parse(checkpoint)) energy.replayBattery(snapshot);
+        else energy?.recordSnapshot(snapshot);
       }
     });
-    if (recovery.latestSnapshot) store.update(recovery.latestSnapshot);
+    if (recovery.latestSnapshot) {
+      // Older journals stored signed channels as unsigned measurements.
+      const latest = recovery.latestSnapshot;
+      const signedMappings = new Map(mappings.filter(mapping => mapping.signed)
+        .map(mapping => [mapping.register, mapping]));
+      store.update({ ...latest, measurements: latest.measurements.map(item => {
+        const mapping = signedMappings.get(item.register);
+        return mapping && Number.isInteger(item.raw)
+          ? { ...item, value: signedInt16(item.raw) / mapping.scale } : item;
+      }) });
+    }
     if (recovery.recoveredCount > 0) energy?.checkpoint?.();
     return recovery;
   }
@@ -36,6 +49,7 @@ function createReadingsService({ client, store, energy, journal, mappings, inter
         const snapshot = createSnapshot({
           registers,
           mappings,
+          registerBlocks: READ_BLOCKS,
           deviceCode: identity.deviceCode,
           loggerId: identity.loggerId
         });

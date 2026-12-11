@@ -14,3 +14,11 @@ Mappings live as separate JSON files in [`mappings/`](../../mappings/), grouped
 by protocol/device area. The loader at
 [`src/measurements/load-mappings.cjs`](../../src/measurements/load-mappings.cjs)
 adds the source filename to each loaded mapping.
+
+The poll request blocks are kept separately in
+[`mappings/register-blocks.json`](../../mappings/register-blocks.json), keyed by
+block definition (for example, `"SMG-II telemetry"`) with `start` and `count`
+values. New snapshots retain all returned raw register values and associate
+each address with its block and any existing measurement definition. Raw
+values for unmapped addresses are diagnostic evidence only; they do not imply
+that the register's meaning, unit, or scaling is known.

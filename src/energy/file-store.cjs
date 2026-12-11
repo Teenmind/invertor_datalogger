@@ -38,6 +38,8 @@ function createFileEnergyStore({ filePath, config, checkpointIntervalMs = 60000 
   }
 
   return {
+    needsChargeReplay: () => tracker.needsChargeReplay(),
+    replayBattery: snapshot => tracker.replayBattery(snapshot),
     recordSnapshot(snapshot) {
       if (!tracker.recordSnapshot(snapshot)) return false;
       if (Date.now() - lastCheckpointAt >= checkpointIntervalMs) checkpoint();

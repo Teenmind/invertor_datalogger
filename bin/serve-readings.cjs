@@ -35,7 +35,10 @@ async function main() {
     },
     checkpointIntervalMs: config.energyCheckpointIntervalMs
   });
-  const journal = createSnapshotJournal({ directory: config.snapshotJournalDirectory });
+  const journal = createSnapshotJournal({
+    directory: config.snapshotJournalDirectory,
+    maxBytes: config.snapshotJournalMaxBytes
+  });
   const api = createReadOnlyApiServer({
     store,
     energy,

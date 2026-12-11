@@ -8,7 +8,7 @@ const MODEL = Object.freeze({
   capacityAh: 100,
   nominalDcEnergyWh: 2560,
   fullPackUsableAcEnergyWh: { min: 2050, max: 2300 },
-  startsFullAtConfirmedOutage: true,
+  startsFullAtConfirmedOutage: false,
   chargingDuringOutage: false,
   idlePowerW: null,
   recentLoadWindowSeconds: 300
@@ -210,11 +210,55 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
   state.completedSessions.forEach(session => migrateSession(session, config));
   if (state.currentSession) migrateSession(state.currentSession, config);
 
+  function trackBattery(snapshot) {
+    const signed = address => {
+      const raw = snapshot.rawRegisters?.find(item => item.register === address)?.signed;
+      return snapshot.status === 'ok' && Number.isInteger(raw) && raw >= -32768 && raw <= 32767 ? raw : null;
+    };
+    const watts = signed(217);
+    const deciamps = signed(216);
+    const prev = state.chargeLedger;
+    const timestamp = snapshot.timestamp;
+    const elapsed = Date.parse(timestamp) - Date.parse(prev?.timestamp);
+    if (elapsed <= 0) return prev;
+    const continuous = elapsed <= config.maxSampleGapMs && watts !== null && prev?.watts != null;
+    const capacity = MODEL.nominalDcEnergyWh;
+    const delta = continuous ? (prev.watts + watts) * elapsed / 7200000 : 0;
+    const clamp = value => Math.max(0, Math.min(capacity, value));
+    const voltage = validMeasurement(snapshot, 'SMG grid voltage', 'V', 0, 300)?.value;
+    const present = voltage >= config.gridPresentMinV;
+    const absent = voltage <= config.gridAbsentMaxV;
+    const newCharge = present && prev?.absent;
+    let chargedWh = newCharge ? 0 : prev?.chargedWh ?? 0;
+    if (continuous && prev.present && present) {
+      chargedWh += (Math.max(0, prev.watts) + Math.max(0, watts)) * elapsed / 7200000;
+    }
+    state.chargeLedger = {
+      timestamp, watts, amps: deciamps === null ? null : deciamps / 10,
+      min: clamp((continuous ? prev.min : 0) + delta),
+      max: clamp((continuous ? prev.max : capacity) + delta),
+      present, absent, chargedWh,
+      incomplete: !continuous || (!present && !absent) || (!newCharge && (prev?.incomplete ?? true))
+    };
+    return state.chargeLedger;
+  }
+
+  function setBudget(session, ledger) {
+    if (session.manualBackfill) return;
+    session.startingAcEnergyWh = {
+      min: MODEL.fullPackUsableAcEnergyWh.min * ledger.min / MODEL.nominalDcEnergyWh,
+      max: MODEL.fullPackUsableAcEnergyWh.max * ledger.max / MODEL.nominalDcEnergyWh
+    };
+    session.preOutageChargeWh = ledger.chargedWh;
+    session.preOutageChargeIncomplete = ledger.incomplete;
+  }
+
   function recordSnapshot(snapshot) {
     const timestampMs = Date.parse(snapshot?.timestamp);
     if (!Number.isFinite(timestampMs)) throw new TypeError('snapshot timestamp must be ISO 8601');
     if (state.lastSnapshotAt && timestampMs <= Date.parse(state.lastSnapshotAt)) return false;
 
+    const ledger = trackBattery(snapshot);
     const gridVoltage = validMeasurement(snapshot, 'SMG grid voltage', 'V', 0, 300);
     const gridFrequency = validMeasurement(snapshot, 'SMG grid frequency', 'Hz', 0, 70);
     const batteryVoltage = validMeasurement(snapshot, 'SMG battery voltage', 'V', 0, 100);
@@ -252,7 +296,10 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
       state.grid.candidateCount = 0;
       state.grid.candidateFirstSample = null;
     } else {
-      if (observed !== state.grid.candidate) state.grid.candidateFirstSample = sample;
+      if (observed !== state.grid.candidate) {
+        state.grid.candidateFirstSample = sample;
+        state.grid.candidateBudget = ledger;
+      }
       state.grid.candidateCount = observed === state.grid.candidate ? state.grid.candidateCount + 1 : 1;
       state.grid.candidate = observed;
       if (state.grid.candidateCount >= config.confirmationSamples && observed !== state.grid.confirmedPresence) {
@@ -261,6 +308,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         if (observed === 'absent' && !state.currentSession) {
           const firstSample = state.grid.candidateFirstSample;
           state.currentSession = createSession(idFactory(), firstSample.timestamp, previous === 'present');
+          if (previous === 'present') setBudget(state.currentSession, state.grid.candidateBudget ?? ledger);
           if (firstSample.timestamp !== sample.timestamp) addSessionSample(state.currentSession, firstSample, config);
         } else if (observed === 'present' && state.currentSession) {
           const returnAt = state.currentSession.pendingGridReturnAt ?? snapshot.timestamp;
@@ -323,6 +371,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     session.energyUsedWh = Math.max(0, session.energyUsedWh - previousWh + estimatedWh);
     session.startedAt = new Date(startedAtMs).toISOString();
     session.startingEnergyKnown = input.fullBatteryAtStart;
+    delete session.startingAcEnergyWh;
     session.unverifiedInputs = true;
     session.manualBackfill = {
       source: 'manual',
@@ -405,9 +454,11 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         ?? null;
       const canEstimate = session.startingEnergyKnown && !session.hasUnknownEnergy && !stale
         && state.grid.candidate === 'absent' && state.grid.confirmedPresence === 'absent';
+      const budget = session.startingAcEnergyWh ?? (session.manualBackfill?.fullBatteryAtStart
+        ? MODEL.fullPackUsableAcEnergyWh : { min: 0, max: MODEL.fullPackUsableAcEnergyWh.max });
       const remaining = canEstimate ? {
-        min: Math.max(0, MODEL.fullPackUsableAcEnergyWh.min - session.energyUsedWh),
-        max: Math.max(0, MODEL.fullPackUsableAcEnergyWh.max - session.energyUsedWh)
+        min: Math.max(0, budget.min - session.energyUsedWh),
+        max: Math.max(0, budget.max - session.energyUsedWh)
       } : { min: null, max: null };
       const runtime = canEstimate && recentPower !== null && recentPower >= config.minimumRuntimeLoadW
         ? { min: remaining.min / recentPower, max: remaining.max / recentPower }
@@ -416,6 +467,9 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         id: session.id, startedAt: session.startedAt, endedAt: null,
         energyUsedWh: session.energyUsedWh,
         remainingAcEnergyWh: remaining,
+        startingAcEnergyWh: session.startingEnergyKnown ? budget : null,
+        preOutageChargeWh: session.preOutageChargeWh ?? null,
+        preOutageChargeIncomplete: session.preOutageChargeIncomplete ?? true,
         runtimeRemainingHours: runtime,
         currentOutputPowerW: stale ? null : state.outputPowerW,
         recentOutputPowerW: stale ? null : recentPower,
@@ -429,6 +483,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     const gridPresence = stale || state.grid.candidate !== state.grid.confirmedPresence
       ? 'unknown'
       : state.grid.confirmedPresence;
+    const charge = !stale && state.chargeLedger?.timestamp === state.lastSnapshotAt ? state.chargeLedger : null;
     const powerFlow = {
       mode: gridPresence === 'present' ? 'grid_connected'
         : gridPresence === 'absent' ? 'battery_outage' : 'unknown',
@@ -437,8 +492,9 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
       inverterRole: gridPresence === 'present' ? 'battery_charger'
         : gridPresence === 'absent' ? 'house_inverter' : 'unknown',
       houseConsumptionW: null,
-      batteryChargePowerW: null,
-      measurementStatus: 'not_measured'
+      batteryChargePowerW: charge?.watts != null ? Math.max(0, charge.watts) : null,
+      batteryChargeCurrentA: charge?.amps != null ? Math.max(0, charge.amps) : null,
+      measurementStatus: charge?.watts != null ? 'battery_measured' : 'not_measured'
     };
 
     return {
@@ -454,6 +510,10 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         confidence: state.grid.confidence
       },
       battery: {
+        estimatedHoursToFull: charge?.watts > 0 ? {
+          min: (MODEL.nominalDcEnergyWh - charge.max) / charge.watts,
+          max: (MODEL.nominalDcEnergyWh - charge.min) / charge.watts
+        } : null,
         voltageV: state.battery.voltageV,
         voltageQuality: stale && state.lastSnapshotAt ? 'stale' : state.battery.voltageQuality
       },
@@ -464,6 +524,9 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
   function getSessions(limit = 20) {
     return state.completedSessions.slice(-limit).reverse().map(session => ({
       id: session.id, startedAt: session.startedAt, endedAt: session.endedAt,
+      startingAcEnergyWh: session.startingAcEnergyWh ?? null,
+      preOutageChargeWh: session.preOutageChargeWh ?? null,
+      preOutageChargeIncomplete: session.preOutageChargeIncomplete ?? true,
       energyUsedWh: session.energyUsedWh, gapCount: session.gapCount,
       gaps: structuredClone(session.gaps),
       estimateStatus: !session.startingEnergyKnown ? 'insufficient_inputs'
@@ -475,6 +538,11 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
   }
 
   return {
+    needsChargeReplay: () => Boolean(state.lastSnapshotAt && !state.chargeLedger),
+    replayBattery(snapshot) {
+      const ledger = trackBattery(snapshot);
+      if (state.currentSession?.startedAt === snapshot.timestamp) setBudget(state.currentSession, ledger);
+    },
     recordSnapshot,
     addManualBackfill,
     addManualGapEstimate,
