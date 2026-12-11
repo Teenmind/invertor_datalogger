@@ -229,14 +229,23 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     const present = voltage >= config.gridPresentMinV;
     const absent = voltage <= config.gridAbsentMaxV;
     const newCharge = present && prev?.absent;
+    const observedCharging = present && (watts > 0 || Boolean(continuous && prev.present && prev.observedCharging));
+    // An indicated 100% alone is not a full-pack anchor: require a seen
+    // charge followed by sustained idle power at the observed top voltage.
+    const soc = validMeasurement(snapshot, 'SMG battery SOC', '%', 0, 100);
+    const pack = validMeasurement(snapshot, 'SMG battery voltage', 'V', 0, 100);
+    const fullIdle = observedCharging && soc?.value === 100 && pack?.value >= 28 && watts === 0;
+    const idleSince = fullIdle ? (continuous && prev.idleSince || Date.parse(timestamp)) : null;
+    const full = idleSince !== null && Date.parse(timestamp) - idleSince >= 60000;
     let chargedWh = newCharge ? 0 : prev?.chargedWh ?? 0;
     if (continuous && prev.present && present) {
       chargedWh += (Math.max(0, prev.watts) + Math.max(0, watts)) * elapsed / 7200000;
     }
     state.chargeLedger = {
       timestamp, watts, amps: deciamps === null ? null : deciamps / 10,
-      min: clamp((continuous ? prev.min : 0) + delta),
-      max: clamp((continuous ? prev.max : capacity) + delta),
+      fullAnchorVersion: 1, observedCharging, idleSince,
+      min: full ? capacity : clamp((continuous ? prev.min : 0) + delta),
+      max: full ? capacity : clamp((continuous ? prev.max : capacity) + delta),
       present, absent, chargedWh,
       incomplete: !continuous || (!present && !absent) || (!newCharge && (prev?.incomplete ?? true))
     };
@@ -538,10 +547,11 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
   }
 
   return {
-    needsChargeReplay: () => Boolean(state.lastSnapshotAt && !state.chargeLedger),
+    needsChargeReplay: () => Boolean(state.lastSnapshotAt && !state.chargeLedger?.fullAnchorVersion),
     replayBattery(snapshot) {
+      if (!state.chargeLedger?.fullAnchorVersion) state.chargeLedger = null;
       const ledger = trackBattery(snapshot);
-      if (state.currentSession?.startedAt === snapshot.timestamp) setBudget(state.currentSession, ledger);
+      if (ledger.timestamp === snapshot.timestamp && state.currentSession?.startedAt === snapshot.timestamp) setBudget(state.currentSession, ledger);
     },
     recordSnapshot,
     addManualBackfill,
