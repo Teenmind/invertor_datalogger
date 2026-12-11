@@ -2,6 +2,7 @@
   "name": "invertor-datalogger",
   "private": true,
   "scripts": {
-    "test": "node --test tests/api.test.cjs tests/energy.test.cjs tests/live-readings.test.cjs tests/protocol.test.cjs tests/readings-service.test.cjs"
+    "test": "node --test tests/api.test.cjs tests/energy.test.cjs tests/live-readings.test.cjs tests/protocol.test.cjs tests/readings-service.test.cjs",
+    "analyze-registers": "node bin/analyze-registers.cjs"
   }
 }

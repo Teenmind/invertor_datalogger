@@ -3,7 +3,7 @@
   { "name": "SMG grid frequency", "register": 203, "scale": 100, "unit": "Hz", "confidence": "unknown" },
   { "name": "SMG output voltage", "register": 210, "scale": 10, "unit": "V", "confidence": "unknown" },
   { "name": "SMG output frequency", "register": 212, "scale": 100, "unit": "Hz", "confidence": "unknown" },
-  { "name": "SMG output power", "register": 213, "scale": 1, "unit": "W", "confidence": "unknown" },
+  { "name": "SMG output power", "register": 213, "signed": true, "scale": 1, "unit": "W", "confidence": "unknown" },
   { "name": "SMG battery voltage", "register": 215, "scale": 10, "unit": "V", "confidence": "unknown" },
   { "name": "SMG battery SOC", "register": 229, "scale": 1, "unit": "%", "confidence": "unknown" }
 ]

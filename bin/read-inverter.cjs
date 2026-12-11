@@ -23,6 +23,7 @@ async function main() {
       onSnapshot: registers => console.log(JSON.stringify(createSnapshot({
         registers,
         mappings,
+        registerBlocks: READ_BLOCKS,
         deviceCode: identity.deviceCode,
         loggerId: identity.loggerId
       }))),

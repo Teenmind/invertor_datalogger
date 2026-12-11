@@ -15,6 +15,7 @@ const DEFAULT_CONFIG = Object.freeze({
   apiPort: 8080,
   energyStatePath: path.resolve(__dirname, '../../data/energy-state.json'),
   snapshotJournalDirectory: path.resolve(__dirname, '../../data/snapshots'),
+  snapshotJournalMaxBytes: 256 * 1024 * 1024,
   energyCheckpointIntervalMs: 60000,
   gridAbsentMaxV: 30,
   gridPresentMinV: 180,
@@ -35,6 +36,7 @@ function loadRuntimeConfig(env = process.env) {
     apiPort: Number(env.READINGS_API_PORT || DEFAULT_CONFIG.apiPort),
     energyStatePath: env.ENERGY_STATE_PATH || DEFAULT_CONFIG.energyStatePath,
     snapshotJournalDirectory: env.SNAPSHOT_JOURNAL_DIRECTORY || DEFAULT_CONFIG.snapshotJournalDirectory,
+    snapshotJournalMaxBytes: Number(env.SNAPSHOT_JOURNAL_MAX_BYTES ?? DEFAULT_CONFIG.snapshotJournalMaxBytes),
     energyCheckpointIntervalMs: Number(env.ENERGY_CHECKPOINT_INTERVAL_MS || DEFAULT_CONFIG.energyCheckpointIntervalMs),
     gridAbsentMaxV: Number(env.GRID_ABSENT_MAX_V ?? DEFAULT_CONFIG.gridAbsentMaxV),
     gridPresentMinV: Number(env.GRID_PRESENT_MIN_V ?? DEFAULT_CONFIG.gridPresentMinV),
@@ -47,6 +49,10 @@ function loadRuntimeConfig(env = process.env) {
 
   if (!Number.isInteger(config.energyCheckpointIntervalMs) || config.energyCheckpointIntervalMs < 10000) {
     throw new RangeError('ENERGY_CHECKPOINT_INTERVAL_MS must be at least 10000');
+  }
+
+  if (!Number.isSafeInteger(config.snapshotJournalMaxBytes) || config.snapshotJournalMaxBytes < 1) {
+    throw new RangeError('SNAPSHOT_JOURNAL_MAX_BYTES must be a positive safe integer');
   }
 
   if (!Number.isFinite(config.gridAbsentMaxV) || config.gridAbsentMaxV < 0

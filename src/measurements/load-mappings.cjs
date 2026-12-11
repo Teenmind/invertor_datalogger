@@ -7,7 +7,7 @@ const MAPPINGS_DIRECTORY = path.resolve(__dirname, '..', '..', 'mappings');
 
 function loadMappings(directory = MAPPINGS_DIRECTORY) {
   const files = fs.readdirSync(directory)
-    .filter(file => file.endsWith('.json'))
+    .filter(file => file.endsWith('.json') && file !== 'register-blocks.json')
     .sort();
 
   return Object.freeze(files.flatMap(file => {

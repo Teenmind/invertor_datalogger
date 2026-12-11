@@ -15,7 +15,7 @@ Status: implemented on `feature/grid-energy-contract`; live grid-present reading
   poll after recovery and preserve the unobserved interval as a data gap.
 - The backend's default inverter poll delay is 10 seconds **after a poll completes**; the frontend may check the cached API every 3 seconds.
 - Current candidate fields include `SMG grid voltage` (202), `SMG grid frequency` (203), `SMG output power` (213), and `SMG battery voltage` (215). Their mapping confidence is `unknown`.
-- There is no verified grid input power (W), battery current/power (A/W), or reliable battery SOC in the current snapshot. Voltage alone cannot be converted into grid power.
+- There is no verified grid input power (W) or reliable battery SOC in the current snapshot. Voltage alone cannot be converted into grid power.
 - With city grid present, the house is supplied directly by city power and the inverter acts as the battery charger. During an outage, the inverter supplies the house from the battery. The inverter's AC output power is not total house consumption while city power is present.
 - The existing backend plan `docs/plans/02-battery-energy-statistics.md` covers the energy-integration concept. This contract adds the API and outage-session semantics needed by the frontend.
 
@@ -69,10 +69,26 @@ Status: implemented on `feature/grid-energy-contract`; live grid-present reading
 `powerFlow.mode` is `grid_connected | battery_outage | unknown`. `houseSupply`
 is `city_grid | inverter_battery | unknown`; `inverterRole` is
 `battery_charger | house_inverter | unknown`. These describe the configured
-power path, not measured watts. `houseConsumptionW` and `batteryChargePowerW`
-remain `null` until a verified measurement is available. In particular, do not
-present `SMG output power` as total house consumption during grid-connected
-operation.
+power path, not measured watts. House consumption is not measured. For the
+dashboard, use **powerFlow.batteryChargePowerW** (signed register 217, W)
+and **powerFlow.batteryChargeCurrentA** (signed register 216, tenths of an A).
+Both are journal-correlated mappings, clamped to zero during discharge and
+null individually when unavailable or stale. The measurement status
+"battery_measured" refers to battery power only.
+
+**battery.estimatedHoursToFull** is an estimated {min,max} range at the current
+positive battery watts, otherwise null. Taper can extend the actual time.
+The tracker integrates signed DC power over actual sample intervals against
+the nominal 2,560 Wh capacity. Unknown initial charge or a missing interval
+resets the possible stored energy to 0?2,560 Wh; subsequent measurements
+narrow those bounds. The estimate does not use the inverter SOC reading.
+
+At outage start, **outageSession.startingAcEnergyWh** scales those stored
+fractions by the usable AC capacity bounds. Remaining energy and runtime use
+that starting budget, not an assumed full pack. **preOutageChargeWh** is
+the observed positive DC Wh during the preceding grid period, not the pack's
+total energy; **preOutageChargeIncomplete** flags incomplete coverage.
+A manually confirmed full start still overrides the automatic starting budget.
 
 When an outage session exists, `outageSession` is:
 
@@ -95,7 +111,7 @@ When an outage session exists, `outageSession` is:
     "capacityAh": 100,
     "nominalDcEnergyWh": 2560,
     "fullPackUsableAcEnergyWh": { "min": 2050, "max": 2300 },
-    "startsFullAtConfirmedOutage": true,
+    "startsFullAtConfirmedOutage": false,
     "chargingDuringOutage": false,
     "idlePowerW": null,
     "recentLoadWindowSeconds": 300

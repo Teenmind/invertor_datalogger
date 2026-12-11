@@ -49,14 +49,38 @@ async function truncateIncompleteTail(filePath) {
   }
 }
 
-function createSnapshotJournal({ directory } = {}) {
+function createSnapshotJournal({ directory, maxBytes = 256 * 1024 * 1024 } = {}) {
   if (typeof directory !== 'string' || !directory.trim()) {
     throw new TypeError('snapshot journal directory is required');
+  }
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    throw new RangeError('snapshot journal maxBytes must be a positive safe integer');
   }
 
   let handle = null;
   let activeKey = null;
   let lastTimestamp = null;
+  let bytesSincePrune = 0;
+
+  async function pruneOldFiles() {
+    const names = (await fsp.readdir(directory))
+      .filter(name => /^\d{4}-\d{2}-\d{2}-\d{2}\.jsonl$/.test(name))
+      .sort();
+    if (names.length < 2) return;
+
+    const activeName = activeKey ? fileName(activeKey) : names[names.length - 1];
+    const entries = await Promise.all(names.map(async name => ({
+      name,
+      size: (await fsp.stat(path.join(directory, name))).size
+    })));
+    let totalBytes = entries.reduce((sum, entry) => sum + entry.size, 0);
+    for (const entry of entries) {
+      if (totalBytes <= maxBytes) break;
+      if (entry.name === activeName) continue;
+      await fsp.unlink(path.join(directory, entry.name));
+      totalBytes -= entry.size;
+    }
+  }
 
   async function recover({ afterTimestamp = null, onSnapshot } = {}) {
     if (typeof onSnapshot !== 'function') throw new TypeError('recovery callback is required');
@@ -116,6 +140,7 @@ function createSnapshotJournal({ directory } = {}) {
     lastTimestamp = afterTimestamp && (!latestSnapshot
       || Date.parse(afterTimestamp) > Date.parse(latestSnapshot.timestamp))
       ? afterTimestamp : latestSnapshot?.timestamp || null;
+    await pruneOldFiles();
     return { latestSnapshot, recoveredCount, skippedCount, truncatedTailCount };
   }
 
@@ -142,6 +167,11 @@ function createSnapshotJournal({ directory } = {}) {
     await handle.writeFile(record, 'utf8');
     await handle.datasync();
     lastTimestamp = snapshot.timestamp;
+    bytesSincePrune += Buffer.byteLength(record, 'utf8');
+    if (bytesSincePrune >= 1024 * 1024) {
+      await pruneOldFiles();
+      bytesSincePrune = 0;
+    }
     return true;
   }
 
