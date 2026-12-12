@@ -449,6 +449,46 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     };
   }
 
+  function endSession(input) {
+    const original = state.currentSession;
+    const end = typeof input?.endedAt === 'string' ? Date.parse(input.endedAt) : NaN;
+    if (!original || original.id !== input?.sessionId) {
+      throw Object.assign(new Error('The specified outage is no longer active'), { statusCode: 409 });
+    }
+    if (!Number.isFinite(end) || end <= Date.parse(original.startedAt) || end > Date.now()) {
+      throw Object.assign(new Error('End time must be after outage start and not in the future'), { statusCode: 400 });
+    }
+    const endedAt = new Date(end).toISOString();
+    const closed = { ...original, ...createSession(original.id, original.startedAt, original.startingEnergyKnown), endedAt, endSource: 'manual' };
+    if (original.manualBackfill) {
+      const coveredUntil = new Date(Math.min(end, Date.parse(original.manualBackfill.coveredUntil))).toISOString();
+      const energyUsedWh = original.manualBackfill.averageLoadW * (Date.parse(coveredUntil) - Date.parse(original.startedAt)) / 3600000;
+      closed.manualBackfill = { ...original.manualBackfill, coveredUntil, energyUsedWh };
+      closed.energyUsedWh = energyUsedWh;
+      closed.unverifiedInputs = true;
+    }
+    for (const sample of original.samples) {
+      if (Date.parse(sample.timestamp) > end) break;
+      addSessionSample(closed, sample, config);
+    }
+    const last = closed.samples.at(-1);
+    if (last && Date.parse(last.timestamp) < end) addUnknownGap(closed, last.timestamp, endedAt, 'sample_gap');
+    const estimates = new Map(original.gaps.filter(g => g.source === 'manual_cloud_estimate').map(g => [g.from, g]));
+    for (const gap of closed.gaps) {
+      const estimate = estimates.get(gap.from);
+      if (!estimate || Date.parse(estimate.to) < Date.parse(gap.to)) continue;
+      const wh = estimate.averageLoadW * (Date.parse(gap.to) - Date.parse(gap.from)) / 3600000;
+      Object.assign(gap, { ...estimate, to: gap.to, energyUsedWh: wh });
+      closed.energyUsedWh += wh;
+      closed.unverifiedInputs = true;
+    }
+    closed.hasUnknownEnergy = closed.nonGapUnknownEnergy || closed.gaps.some(g => g.energyUsedWh === null);
+    closed.lastCalculatedAt = endedAt;
+    state.completedSessions.push(closed);
+    state.currentSession = null;
+    return { sessionId: closed.id, endedAt, endSource: 'manual', energyUsedWh: closed.energyUsedWh };
+  }
+
   function addManualGapEstimate(input) {
     if (!input || typeof input !== 'object'
       || typeof input.sessionId !== 'string' || !input.sessionId
@@ -602,6 +642,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     recordSnapshot,
     addManualBackfill,
     addManualGapEstimate,
+    endSession,
     getEnergy,
     getSessions,
     getLastSnapshotAt: () => state.lastSnapshotAt,
