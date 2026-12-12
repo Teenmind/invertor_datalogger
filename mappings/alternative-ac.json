@@ -1,0 +1,6 @@
+[
+  { "name": "Alternative grid voltage", "register": 80, "scale": 10, "unit": "V", "confidence": "unknown" },
+  { "name": "Alternative grid frequency", "register": 82, "scale": 100, "unit": "Hz", "confidence": "unknown" },
+  { "name": "Alternative output voltage", "register": 88, "scale": 10, "unit": "V", "confidence": "unknown" },
+  { "name": "Alternative output frequency", "register": 90, "scale": 100, "unit": "Hz", "confidence": "unknown" }
+]

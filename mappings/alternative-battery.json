@@ -1,0 +1,3 @@
+[
+  { "name": "Alternative battery voltage", "register": 345, "scale": 10, "unit": "V", "confidence": "unknown" }
+]

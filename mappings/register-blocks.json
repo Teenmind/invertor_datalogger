@@ -1,0 +1,7 @@
+{
+  "SMG-II telemetry": { "start": 201, "count": 34 },
+  "Device identification": { "start": 171, "count": 14 },
+  "Alternative AC telemetry": { "start": 80, "count": 12 },
+  "Alternative battery telemetry": { "start": 345, "count": 5 },
+  "Rated power candidate": { "start": 643, "count": 1 }
+}
