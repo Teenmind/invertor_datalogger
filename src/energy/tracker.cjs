@@ -209,6 +209,16 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
   }
   state.completedSessions.forEach(session => migrateSession(session, config));
   if (state.currentSession) migrateSession(state.currentSession, config);
+  // Older manual closures left the detector latched on "absent". Resume
+  // journal replay at the correction, not at the later, stuck checkpoint.
+  const lastClosed = state.completedSessions.at(-1);
+  if (!state.currentSession && lastClosed?.endSource === 'manual' && !lastClosed.detectorRearmed
+    && state.grid.confirmedPresence === 'absent') {
+    state.lastSnapshotAt = lastClosed.endedAt;
+    state.grid = initialState().grid;
+    state.chargeLedger = null;
+    lastClosed.detectorRearmed = true;
+  }
 
   // Learn elapsed time to the inverter indicating full, rather than treating
   // its voltage-dependent SOC indication as a linear energy measurement.
@@ -349,6 +359,13 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
       evidence
     };
 
+    observeSession(sample, ledger);
+    state.lastSnapshotAt = snapshot.timestamp;
+    return true;
+  }
+
+  function observeSession(sample, ledger) {
+    const observed = sample.gridPresence;
     if (observed === 'unknown') {
       state.grid.candidate = null;
       state.grid.candidateCount = 0;
@@ -366,10 +383,10 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         if (observed === 'absent' && !state.currentSession) {
           const firstSample = state.grid.candidateFirstSample;
           state.currentSession = createSession(idFactory(), firstSample.timestamp, previous === 'present');
-          if (previous === 'present') setBudget(state.currentSession, state.grid.candidateBudget ?? ledger);
+          if (previous === 'present' && state.grid.candidateBudget) setBudget(state.currentSession, state.grid.candidateBudget);
           if (firstSample.timestamp !== sample.timestamp) addSessionSample(state.currentSession, firstSample, config);
         } else if (observed === 'present' && state.currentSession) {
-          const returnAt = state.currentSession.pendingGridReturnAt ?? snapshot.timestamp;
+          const returnAt = state.currentSession.pendingGridReturnAt ?? sample.timestamp;
           const lastAt = state.currentSession.samples.at(-1)?.timestamp;
           if (lastAt && Date.parse(returnAt) - Date.parse(lastAt) > config.maxSampleGapMs) {
             addUnknownGap(state.currentSession, lastAt, returnAt, 'sample_gap');
@@ -383,7 +400,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
 
     if (state.currentSession) {
       if (observed === 'present') {
-        state.currentSession.pendingGridReturnAt ??= snapshot.timestamp;
+        state.currentSession.pendingGridReturnAt ??= sample.timestamp;
       } else {
         if (state.currentSession.pendingGridReturnAt) {
           state.currentSession.pendingGridReturnAt = null;
@@ -392,8 +409,6 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         addSessionSample(state.currentSession, sample, config);
       }
     }
-    state.lastSnapshotAt = snapshot.timestamp;
-    return true;
   }
 
   function addManualBackfill(input) {
@@ -486,6 +501,12 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     closed.lastCalculatedAt = endedAt;
     state.completedSessions.push(closed);
     state.currentSession = null;
+    closed.detectorRearmed = true;
+    Object.assign(state.grid, { confirmedPresence: 'unknown', candidate: null,
+      candidateCount: 0, candidateFirstSample: null, candidateBudget: null });
+    for (const sample of original.samples) {
+      if (Date.parse(sample.timestamp) > end) observeSession(sample, null);
+    }
     return { sessionId: closed.id, endedAt, endSource: 'manual', energyUsedWh: closed.energyUsedWh };
   }
 
@@ -558,8 +579,8 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         min: Math.max(0, budget.min - session.energyUsedWh),
         max: Math.max(0, budget.max - session.energyUsedWh)
       } : { min: null, max: null };
-      const runtime = canEstimate && recentPower !== null && recentPower >= config.minimumRuntimeLoadW
-        ? { min: remaining.min / recentPower, max: remaining.max / recentPower }
+      const runtimeAtLoad = watts => canEstimate && watts > 0 && watts >= config.minimumRuntimeLoadW
+        ? { min: remaining.min / watts, max: remaining.max / watts }
         : { min: null, max: null };
       outageSession = {
         id: session.id, startedAt: session.startedAt, endedAt: null,
@@ -568,7 +589,8 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         startingAcEnergyWh: session.startingEnergyKnown ? budget : null,
         preOutageChargeWh: session.preOutageChargeWh ?? null,
         preOutageChargeIncomplete: session.preOutageChargeIncomplete ?? true,
-        runtimeRemainingHours: runtime,
+        runtimeRemainingHours: runtimeAtLoad(recentPower),
+        immediateRuntimeRemainingHours: runtimeAtLoad(state.outputPowerW),
         currentOutputPowerW: stale ? null : state.outputPowerW,
         recentOutputPowerW: stale ? null : recentPower,
         ...sessionStatus(session, state, stale, recentPower, config),
