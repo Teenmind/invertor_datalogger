@@ -68,6 +68,24 @@ function createFileEnergyStore({ filePath, config, checkpointIntervalMs = 60000 
       return result;
     },
     checkpoint,
+    overrideStart(input) {
+      const previous = tracker.exportState();
+      try {
+        const result = tracker.overrideStart(input);
+        checkpoint();
+        return result;
+      } catch (error) {
+        tracker = createEnergyTracker({ state: previous, config });
+        throw error;
+      }
+    },
+    endSession(input) {
+      const previous = tracker.exportState();
+      const result = tracker.endSession(input);
+      try { checkpoint(); }
+      catch (error) { tracker = createEnergyTracker({ state: previous, config }); throw error; }
+      return result;
+    },
     getLastSnapshotAt: () => tracker.getLastSnapshotAt(),
     getEnergy(now) { return tracker.getEnergy(now); },
     getSessions(limit) { return tracker.getSessions(limit); }

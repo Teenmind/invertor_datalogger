@@ -143,6 +143,16 @@ function addUnknownGap(session, from, to, reason) {
 
 function addSessionSample(session, sample, config) {
   const previousObservation = session.samples.at(-1);
+  if (!previousObservation && session.manualAverageLoadW != null && !session.manualBackfill) {
+    const energyUsedWh = session.manualAverageLoadW * (Date.parse(sample.timestamp) - Date.parse(session.startedAt)) / 3600000;
+    session.manualBackfill = {
+      source: 'manual', outageStartedAt: session.startedAt, coveredUntil: sample.timestamp,
+      averageLoadW: session.manualAverageLoadW, energyUsedWh,
+      fullBatteryAtStart: session.manualFullBattery, note: null, updatedAt: sample.timestamp
+    };
+    session.energyUsedWh += energyUsedWh;
+    session.unverifiedInputs = true;
+  }
   session.samples.push(sample);
   session.lastCalculatedAt = sample.timestamp;
   if (sample.gridConfidence !== 'verified' || sample.outputConfidence !== 'verified') {
@@ -209,6 +219,16 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
   }
   state.completedSessions.forEach(session => migrateSession(session, config));
   if (state.currentSession) migrateSession(state.currentSession, config);
+  // Older manual closures left the detector latched on "absent". Resume
+  // journal replay at the correction, not at the later, stuck checkpoint.
+  const lastClosed = state.completedSessions.at(-1);
+  if (!state.currentSession && lastClosed?.endSource === 'manual' && !lastClosed.detectorRearmed
+    && state.grid.confirmedPresence === 'absent') {
+    state.lastSnapshotAt = lastClosed.endedAt;
+    state.grid = initialState().grid;
+    state.chargeLedger = null;
+    lastClosed.detectorRearmed = true;
+  }
 
   // Learn elapsed time to the inverter indicating full, rather than treating
   // its voltage-dependent SOC indication as a linear energy measurement.
@@ -349,6 +369,13 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
       evidence
     };
 
+    observeSession(sample, ledger);
+    state.lastSnapshotAt = snapshot.timestamp;
+    return true;
+  }
+
+  function observeSession(sample, ledger) {
+    const observed = sample.gridPresence;
     if (observed === 'unknown') {
       state.grid.candidate = null;
       state.grid.candidateCount = 0;
@@ -366,10 +393,10 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         if (observed === 'absent' && !state.currentSession) {
           const firstSample = state.grid.candidateFirstSample;
           state.currentSession = createSession(idFactory(), firstSample.timestamp, previous === 'present');
-          if (previous === 'present') setBudget(state.currentSession, state.grid.candidateBudget ?? ledger);
+          if (previous === 'present' && state.grid.candidateBudget) setBudget(state.currentSession, state.grid.candidateBudget);
           if (firstSample.timestamp !== sample.timestamp) addSessionSample(state.currentSession, firstSample, config);
         } else if (observed === 'present' && state.currentSession) {
-          const returnAt = state.currentSession.pendingGridReturnAt ?? snapshot.timestamp;
+          const returnAt = state.currentSession.pendingGridReturnAt ?? sample.timestamp;
           const lastAt = state.currentSession.samples.at(-1)?.timestamp;
           if (lastAt && Date.parse(returnAt) - Date.parse(lastAt) > config.maxSampleGapMs) {
             addUnknownGap(state.currentSession, lastAt, returnAt, 'sample_gap');
@@ -383,7 +410,7 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
 
     if (state.currentSession) {
       if (observed === 'present') {
-        state.currentSession.pendingGridReturnAt ??= snapshot.timestamp;
+        state.currentSession.pendingGridReturnAt ??= sample.timestamp;
       } else {
         if (state.currentSession.pendingGridReturnAt) {
           state.currentSession.pendingGridReturnAt = null;
@@ -392,8 +419,6 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         addSessionSample(state.currentSession, sample, config);
       }
     }
-    state.lastSnapshotAt = snapshot.timestamp;
-    return true;
   }
 
   function addManualBackfill(input) {
@@ -416,17 +441,38 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
 
     const session = state.currentSession;
     const startedAtMs = Date.parse(input.outageStartedAt);
-    const observedStartMs = Date.parse(session.manualBackfill?.coveredUntil || session.startedAt);
-    const durationMs = observedStartMs - startedAtMs;
-    if (durationMs <= 0 || durationMs > 7 * 24 * 60 * 60 * 1000) {
-      const error = new Error('outageStartedAt must precede the backend observation time by no more than 7 days');
-      error.statusCode = 400;
-      throw error;
+    const samples = [...(session.excludedStartSamples ?? []), ...session.samples];
+    const firstIndex = samples.findIndex(sample => Date.parse(sample.timestamp) >= startedAtMs);
+    if (firstIndex < 0) {
+      throw Object.assign(new Error('Start time cannot be later than the latest outage reading: ' + state.lastSnapshotAt), { statusCode: 400 });
     }
-
+    if (Date.parse(samples[0].timestamp) - startedAtMs > 7 * 86400000) {
+      throw Object.assign(new Error('The unobserved interval before the first reading cannot exceed seven days'), { statusCode: 400 });
+    }
+    const previousEnd = state.completedSessions.at(-1)?.endedAt;
+    if (previousEnd && startedAtMs < Date.parse(previousEnd)) {
+      throw Object.assign(new Error('Start time overlaps the previous outage, which ended at ' + previousEnd), { statusCode: 400 });
+    }
+    const observedStartMs = Date.parse(samples[firstIndex].timestamp);
+    const durationMs = observedStartMs - startedAtMs;
     const estimatedWh = input.averageLoadW * durationMs / 3600000;
-    const previousWh = session.manualBackfill?.energyUsedWh || 0;
-    session.energyUsedWh = Math.max(0, session.energyUsedWh - previousWh + estimatedWh);
+    // Keep excluded readings and estimates so another edit can move the
+    // boundary back without losing observed usage or applying it twice.
+    const estimates = new Map([...(session.excludedStartEstimates ?? []), ...session.gaps]
+      .filter(gap => gap.source === 'manual_cloud_estimate').map(gap => [gap.from, gap]));
+    Object.assign(session, createSession(session.id, input.outageStartedAt, input.fullBatteryAtStart));
+    session.excludedStartSamples = samples.slice(0, firstIndex);
+    for (const sample of samples.slice(firstIndex)) addSessionSample(session, sample, config);
+    for (const gap of session.gaps) {
+      const estimate = estimates.get(gap.from);
+      if (!estimate || estimate.to !== gap.to) continue;
+      Object.assign(gap, estimate);
+      session.energyUsedWh += estimate.energyUsedWh;
+      estimates.delete(gap.from);
+    }
+    session.excludedStartEstimates = [...estimates.values()];
+    session.hasUnknownEnergy = session.nonGapUnknownEnergy || session.gaps.some(gap => gap.energyUsedWh === null);
+    session.energyUsedWh += estimatedWh;
     session.startedAt = new Date(startedAtMs).toISOString();
     session.startingEnergyKnown = input.fullBatteryAtStart;
     delete session.startingAcEnergyWh;
@@ -447,6 +493,115 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
       manualBackfill: structuredClone(session.manualBackfill),
       energy: getEnergy(state.lastSnapshotAt || Date.now())
     };
+  }
+
+  function endSession(input) {
+    const original = state.currentSession;
+    const end = typeof input?.endedAt === 'string' ? Date.parse(input.endedAt) : NaN;
+    if (!original || original.id !== input?.sessionId) {
+      throw Object.assign(new Error('The specified outage is no longer active'), { statusCode: 409 });
+    }
+    if (!Number.isFinite(end) || end <= Date.parse(original.startedAt) || end > Date.now()) {
+      throw Object.assign(new Error('End time must be after outage start and not in the future'), { statusCode: 400 });
+    }
+    const closed = truncateSession(original, end);
+    const endedAt = closed.endedAt;
+    state.completedSessions.push(closed);
+    state.currentSession = null;
+    Object.assign(state.grid, { confirmedPresence: 'unknown', candidate: null,
+      candidateCount: 0, candidateFirstSample: null, candidateBudget: null });
+    for (const sample of original.samples) {
+      if (Date.parse(sample.timestamp) > end) observeSession(sample, null);
+    }
+    return { sessionId: closed.id, endedAt, endSource: 'manual', energyUsedWh: closed.energyUsedWh };
+  }
+
+  function truncateSession(original, end) {
+    const endedAt = new Date(end).toISOString();
+    const closed = { ...original, ...createSession(original.id, original.startedAt, original.startingEnergyKnown), endedAt, endSource: 'manual' };
+    if (!original.samples.length && original.manualAverageLoadW != null) {
+      closed.energyUsedWh = original.manualAverageLoadW * (end - Date.parse(original.startedAt)) / 3600000;
+      closed.unverifiedInputs = true;
+    }
+    if (original.manualBackfill) {
+      const coveredUntil = new Date(Math.min(end, Date.parse(original.manualBackfill.coveredUntil))).toISOString();
+      const energyUsedWh = original.manualBackfill.averageLoadW * (Date.parse(coveredUntil) - Date.parse(original.startedAt)) / 3600000;
+      closed.manualBackfill = { ...original.manualBackfill, coveredUntil, energyUsedWh };
+      closed.energyUsedWh = energyUsedWh;
+      closed.unverifiedInputs = true;
+    }
+    for (const sample of original.samples) {
+      if (Date.parse(sample.timestamp) > end) break;
+      addSessionSample(closed, sample, config);
+    }
+    const last = closed.samples.at(-1);
+    if (last && Date.parse(last.timestamp) < end) addUnknownGap(closed, last.timestamp, endedAt, 'sample_gap');
+    const estimates = new Map(original.gaps.filter(g => g.source === 'manual_cloud_estimate').map(g => [g.from, g]));
+    for (const gap of closed.gaps) {
+      const estimate = estimates.get(gap.from);
+      if (!estimate || Date.parse(estimate.to) < Date.parse(gap.to)) continue;
+      const wh = estimate.averageLoadW * (Date.parse(gap.to) - Date.parse(gap.from)) / 3600000;
+      Object.assign(gap, { ...estimate, to: gap.to, energyUsedWh: wh });
+      closed.energyUsedWh += wh;
+      closed.unverifiedInputs = true;
+    }
+    closed.hasUnknownEnergy = closed.nonGapUnknownEnergy || closed.gaps.some(g => g.energyUsedWh === null);
+    closed.lastCalculatedAt = endedAt;
+    closed.detectorRearmed = true;
+    return closed;
+  }
+
+  function overrideStart(input) {
+    const at = Date.parse(input?.startedAt);
+    if (!Number.isFinite(at) || at > Date.now()) {
+      throw Object.assign(new Error('Choose an outage start time that is not in the future.'), { statusCode: 400 });
+    }
+    const active = state.currentSession;
+    const startedAt = new Date(at).toISOString();
+    const load = input.averageLoadW;
+    const capacity = input.startingEnergyWh;
+    if ((load !== undefined && (!Number.isFinite(load) || load < 0 || load > 10000))
+      || (capacity != null && (!Number.isFinite(capacity) || capacity < 0 || capacity > MODEL.nominalDcEnergyWh || input.fullBatteryAtStart !== false))) {
+      throw Object.assign(new Error('Invalid average load or starting battery energy.'), { statusCode: 400 });
+    }
+    const sameStart = active?.manualStart && active.startedAt === startedAt;
+    if (sameStart && active.manualAverageLoadW === load && active.manualFullBattery === input.fullBatteryAtStart
+      && active.manualStartingWh === capacity) return { sessionId: active.id, startedAt };
+    if ((active?.id ?? null) !== input.sessionId) {
+      throw Object.assign(new Error('The active outage changed. Refresh and try again.'), { statusCode: 409 });
+    }
+    const next = createSession(sameStart ? active.id : idFactory(), startedAt, input.fullBatteryAtStart === true);
+    if (next.startingEnergyKnown) next.startingAcEnergyWh = { ...MODEL.fullPackUsableAcEnergyWh };
+    if (capacity != null) {
+      next.startingAcEnergyWh = { min: capacity, max: capacity };
+      next.startingEnergyKnown = true;
+    }
+    next.manualAverageLoadW = load;
+    next.manualStartingWh = capacity;
+    next.manualFullBattery = input.fullBatteryAtStart;
+    next.manualStart = true;
+    const completed = [];
+    for (const old of [...state.completedSessions, ...(active ? [active] : [])]) {
+      if (old.endedAt && Date.parse(old.endedAt) <= at) {
+        completed.push(old);
+        continue;
+      }
+      if (Date.parse(old.startedAt) < at) completed.push(truncateSession(old, at));
+      for (const sample of old.samples) {
+        if (Date.parse(sample.timestamp) < at) continue;
+        if (load == null && !next.samples.length && sample.timestamp !== startedAt) addUnknownGap(next, startedAt, sample.timestamp, 'sample_gap');
+        addSessionSample(next, sample, config);
+      }
+      for (const estimate of old.gaps.filter(g => g.source === 'manual_cloud_estimate')) {
+        const gap = next.gaps.find(g => g.from === estimate.from && g.to === estimate.to && g.source === null);
+        if (gap) { Object.assign(gap, estimate); next.energyUsedWh += estimate.energyUsedWh; }
+      }
+    }
+    next.hasUnknownEnergy = next.nonGapUnknownEnergy || next.gaps.some(g => g.energyUsedWh === null);
+    state.completedSessions = completed;
+    state.currentSession = next;
+    Object.assign(state.grid, { confirmedPresence: 'absent', candidate: null, candidateCount: 0, candidateFirstSample: null });
+    return { sessionId: next.id, startedAt };
   }
 
   function addManualGapEstimate(input) {
@@ -518,8 +673,8 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         min: Math.max(0, budget.min - session.energyUsedWh),
         max: Math.max(0, budget.max - session.energyUsedWh)
       } : { min: null, max: null };
-      const runtime = canEstimate && recentPower !== null && recentPower >= config.minimumRuntimeLoadW
-        ? { min: remaining.min / recentPower, max: remaining.max / recentPower }
+      const runtimeAtLoad = watts => canEstimate && watts > 0 && watts >= config.minimumRuntimeLoadW
+        ? { min: remaining.min / watts, max: remaining.max / watts }
         : { min: null, max: null };
       outageSession = {
         id: session.id, startedAt: session.startedAt, endedAt: null,
@@ -528,7 +683,8 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
         startingAcEnergyWh: session.startingEnergyKnown ? budget : null,
         preOutageChargeWh: session.preOutageChargeWh ?? null,
         preOutageChargeIncomplete: session.preOutageChargeIncomplete ?? true,
-        runtimeRemainingHours: runtime,
+        runtimeRemainingHours: runtimeAtLoad(recentPower),
+        immediateRuntimeRemainingHours: runtimeAtLoad(state.outputPowerW),
         currentOutputPowerW: stale ? null : state.outputPowerW,
         recentOutputPowerW: stale ? null : recentPower,
         ...sessionStatus(session, state, stale, recentPower, config),
@@ -602,6 +758,8 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     recordSnapshot,
     addManualBackfill,
     addManualGapEstimate,
+    endSession,
+    overrideStart,
     getEnergy,
     getSessions,
     getLastSnapshotAt: () => state.lastSnapshotAt,
