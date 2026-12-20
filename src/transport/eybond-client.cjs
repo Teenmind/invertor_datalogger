@@ -177,7 +177,9 @@ function createEybondClient(config) {
       if (socketError) return reject(socketError);
       if (!socket || socket.destroyed) return reject(new Error('logger TCP connection is unavailable'));
       const connection = socket;
-      const tid = ++transactionId;
+      // Read IDs occupy a 16-bit wire field; keep 1 reserved for heartbeat.
+      transactionId = transactionId === 0xffff ? 2 : transactionId + 1;
+      const tid = transactionId;
       const packet = createReadHoldingRegistersFrame({
         transactionId: tid,
         deviceCode,
