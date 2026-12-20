@@ -51,6 +51,7 @@ function createReadOnlyApiServer({ store, energy, host = '127.0.0.1', port = 808
     if (request.method === 'POST' && [
       '/api/outage-sessions/backfill',
       '/api/outage-sessions/gap-estimates',
+      '/api/outage-sessions/start',
       '/api/outage-sessions/end'
     ].includes(url.pathname)) {
       if (!energy) {
@@ -62,6 +63,10 @@ function createReadOnlyApiServer({ store, energy, host = '127.0.0.1', port = 808
         return;
       }
       readJsonBody(request).then(body => {
+        if (url.pathname === '/api/outage-sessions/start') {
+          writeJson(response, 200, energy.overrideStart(body));
+          return;
+        }
         const result = url.pathname === '/api/outage-sessions/backfill'
           ? energy.addManualBackfill(body)
           : url.pathname === '/api/outage-sessions/end' ? energy.endSession(body) : energy.addManualGapEstimate(body);
