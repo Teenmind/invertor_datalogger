@@ -38,7 +38,7 @@ function readJsonBody(request, maxBytes = 16 * 1024) {
   });
 }
 
-function createReadOnlyApiServer({ store, energy, host = '127.0.0.1', port = 8080 }) {
+function createReadOnlyApiServer({ store, energy, plug, host = '127.0.0.1', port = 8080 }) {
   const server = http.createServer((request, response) => {
     let url;
     try {
@@ -47,6 +47,22 @@ function createReadOnlyApiServer({ store, energy, host = '127.0.0.1', port = 808
       writeJson(response, 400, { error: 'invalid request URL' });
       return;
     }
+
+    if (url.pathname === '/api/plug' && plug) {
+      (async () => {
+        if (request.method === 'GET') return writeJson(response, 200, await plug.status());
+        if (request.method !== 'POST') return writeJson(response, 405, { error: 'method not allowed' });
+        if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+          return writeJson(response, 415, { error: 'content-type must be application/json' });
+        }
+        const body = await readJsonBody(request);
+        if (!['off', 'auto'].includes(body?.mode)) return writeJson(response, 400, { error: 'mode must be off or auto' });
+        await plug.setMode(body.mode);
+        writeJson(response, 200, await plug.status());
+      })().catch(error => writeJson(response, error.statusCode || 503, { error: error.message }));
+      return;
+    }
+    if (!store) return writeJson(response, 404, { error: 'not found' });
 
     if (request.method === 'POST' && [
       '/api/outage-sessions/backfill',

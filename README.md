@@ -69,6 +69,33 @@ snapshot while the backend reconnects with a capped delay (1 to 30 seconds).
 Stop the server with `Ctrl+C`; `SIGTERM` also triggers a checkpoint and clean
 journal close.
 
+### Grid-controlled Shelly plug
+
+Run one controller alongside the readings server (PowerShell, Node 18+):
+
+```powershell
+$env:SHELLY_HOST = '192.168.0.151'
+node bin/control-shelly.cjs
+```
+
+The controller uses the local readings API (override with `READINGS_API_URL`).
+Keep the plug's power-on default OFF. The first healthy grid-present timestamp
+is a baseline; two subsequent distinct grid-present samples enable the relay.
+Each fresh sample renews a 30-second timer on the plug. Missing, ambiguous,
+unhealthy or 20-second-old readings request OFF. If the controller or Wi-Fi
+disappears, the last timer expires without a network command. Use the default
+10-second logger interval; longer sample gaps can prevent activation.
+Stop with Ctrl+C; restart the controller alongside the server after a reboot.
+
+The controller serves `/api/plug` on `127.0.0.1:8081` (override with
+`SHELLY_API_HOST` and `SHELLY_API_PORT`). Proxy that path through the FE server
+for same-origin browser requests. GET returns actual relay state and live watts,
+e.g. `{"mode":"auto","on":false,"powerW":0}`. Missing watt telemetry is null;
+an unreachable plug returns 503, not a fabricated OFF or 0 W.
+POST JSON `{"mode":"off"}` to hold OFF, or `{"mode":"auto"}` to enable
+grid-controlled ON. Both return the same live status shape. These controls
+do not bypass the grid check. Mode is in memory and starts as auto on restart.
+
 Each new snapshot also includes `rawRegisters`: every register returned by the
 poll blocks, with address, block, current mapped definition (if any), unsigned
 raw value, and signed 16-bit interpretation. The poll blocks are defined in
