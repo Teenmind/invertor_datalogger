@@ -56,7 +56,7 @@ function createReadOnlyApiServer({ store, energy, plug, host = '127.0.0.1', port
           return writeJson(response, 415, { error: 'content-type must be application/json' });
         }
         const body = await readJsonBody(request);
-        if (!['off', 'auto'].includes(body?.mode)) return writeJson(response, 400, { error: 'mode must be off or auto' });
+        if (!['off', 'auto', 'on'].includes(body?.mode)) return writeJson(response, 400, { error: 'mode must be off, auto or on' });
         await plug.setMode(body.mode);
         writeJson(response, 200, await plug.status());
       })().catch(error => writeJson(response, error.statusCode || 503, { error: error.message }));

@@ -53,7 +53,7 @@ async function main() {
   let pending = Promise.resolve();
   function command(on) {
     const result = pending.then(async () => {
-      const output = on && mode === 'auto' && !stopping;
+      const output = !stopping && (mode === 'on' || (mode === 'auto' && on));
       await set(output);
       return output;
     });
@@ -71,9 +71,10 @@ async function main() {
         return { mode, on: state.output, powerW: Number.isFinite(state.apower) ? state.apower : null };
       },
       async setMode(next) {
-        if (mode !== next) decide = reset();
+        if (mode === next && next === 'auto') return;
+        decide = reset();
         mode = next;
-        if (mode === 'off') await command(false);
+        await command(false); // Auto starts off until fresh grid confirmations.
       }
     }
   });
@@ -82,6 +83,11 @@ async function main() {
   try {
     while (!stopping) {
       try {
+        if (mode === 'on') {
+          await command(false); // Manual mode renews the lease independently of readings.
+          await sleep(2000);
+          continue;
+        }
         const snapshot = await json(api + '/api/readings');
         const health = await json(api + '/api/health');
         const on = decide(snapshot, health, Date.now());

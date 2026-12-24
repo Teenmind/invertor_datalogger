@@ -93,8 +93,8 @@ for same-origin browser requests. GET returns actual relay state and live watts,
 e.g. `{"mode":"auto","on":false,"powerW":0}`. Missing watt telemetry is null;
 an unreachable plug returns 503, not a fabricated OFF or 0 W.
 POST JSON `{"mode":"off"}` to hold OFF, or `{"mode":"auto"}` to enable
-grid-controlled ON. Both return the same live status shape. These controls
-do not bypass the grid check. Mode is in memory and starts as auto on restart.
+grid-controlled ON. Manual mode (`{"mode":"on"}`) powers the plug even on battery
+and renews its timer without grid readings. All modes return the same live status shape. Mode is in memory and starts as auto on restart.
 
 Each new snapshot also includes `rawRegisters`: every register returned by the
 poll blocks, with address, block, current mapped definition (if any), unsigned
