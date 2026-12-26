@@ -34,11 +34,11 @@ register definitions -----------------> measurements
 Repository work follows this flow:
 
 ```text
-master <- release promotion <- dev <- feature/<short-name>
+main <- release promotion <- dev <- feature/<short-name>
 ```
 
 Create feature branches from `dev` and open their pull requests only against
-`dev`. Do not develop directly on `master` or `dev`. Periodically promote a
-tested `dev` state to `master` through a dedicated release promotion PR. Never
-open feature PRs directly against `master`. Changes involving live inverter
+`dev`. Do not develop directly on `main` or `dev`. Periodically promote a
+tested `dev` state to `main` through a dedicated release promotion PR. Never
+open feature PRs directly against `main`. Changes involving live inverter
 communication require explicit review before merging.
