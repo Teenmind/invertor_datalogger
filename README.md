@@ -71,30 +71,33 @@ journal close.
 
 ### Grid-controlled Shelly plug
 
-Run one controller alongside the readings server (PowerShell, Node 18+):
+Set `SHELLY_HOST` to the plug LAN address before launching the readings
+server. This enables relay control in the same process. Leave it unset
+for monitoring only. Never use a live plug with replay data.
 
 ```powershell
-$env:SHELLY_HOST = '192.168.0.151'
-node bin/control-shelly.cjs
+$env:SHELLY_HOST = '<plug LAN address>'
+node bin/serve-readings.cjs
 ```
 
-The controller uses the local readings API (override with `READINGS_API_URL`).
-Keep the plug's power-on default OFF. The first healthy grid-present timestamp
-is a baseline; two subsequent distinct grid-present samples enable the relay.
-Each fresh sample renews a 30-second timer on the plug. Missing, ambiguous,
-unhealthy or 20-second-old readings request OFF. If the controller or Wi-Fi
-disappears, the last timer expires without a network command. Use the default
-10-second logger interval; longer sample gaps can prevent activation.
-Stop with Ctrl+C; restart the controller alongside the server after a reboot.
+Auto starts off. After a baseline and at least two advancing healthy grid
+confirmations the backend renews a 10-second timer on the plug every two
+seconds. Repeated readings never count as confirmations. A failed logger
+poll pauses renewals. Invalid grid voltage or a sample aged 20 seconds
+requests Off. The heartbeat does not increase inverter polling frequency.
+Configure power-on Off. During normal operation, check that timer renewals
+keep the output steady and observe expiry on a natural connection drop.
 
-The controller serves `/api/plug` on `127.0.0.1:8081` (override with
-`SHELLY_API_HOST` and `SHELLY_API_PORT`). Proxy that path through the FE server
-for same-origin browser requests. GET returns actual relay state and live watts,
+The readings API serves `/api/plug` on the same port as `/api/health`.
+GET returns actual relay state and live watts,
 e.g. `{"mode":"auto","on":false,"powerW":0}`. Missing watt telemetry is null;
 an unreachable plug returns 503, not a fabricated OFF or 0 W.
 POST JSON `{"mode":"off"}` to hold OFF, or `{"mode":"auto"}` to enable
 grid-controlled ON. Manual mode (`{"mode":"on"}`) powers the plug even on battery
-and renews its timer without grid readings. All modes return the same live status shape. Mode is in memory and starts as auto on restart.
+while healthy live inverter readings are available. A journal replay alone
+cannot authorize On. A failed poll suspends renewals until healthy readings
+return. An explicit Off or graceful shutdown requests Off immediately.
+All modes return the same live status shape. Mode is in memory and starts as auto on restart.
 
 Each new snapshot also includes `rawRegisters`: every register returned by the
 poll blocks, with address, block, current mapped definition (if any), unsigned
