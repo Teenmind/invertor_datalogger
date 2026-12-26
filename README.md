@@ -120,7 +120,7 @@ not verified measurements.
 
 ## Repository workflow
 
-- `master` is the release/stable branch.
+- `main` is the release/stable branch.
 - `dev` is the integration branch and the only target for feature pull requests.
 - Before continuing on the current branch, check its associated pull request and
   verify whether it has already been merged into `dev`; do not infer PR status
@@ -135,9 +135,9 @@ not verified measurements.
 - Commits should stay focused on one feature or refactoring step.
 - Merge feature branches into `dev` only after tests pass and live-device
   changes have been explicitly reviewed.
-- Periodically promote a tested `dev` state to `master` through a dedicated
+- Periodically promote a tested `dev` state to `main` through a dedicated
   release promotion PR.
-- Never open feature PRs directly against `master`.
+- Never open feature PRs directly against `main`.
 
 ## Safety rule
 
