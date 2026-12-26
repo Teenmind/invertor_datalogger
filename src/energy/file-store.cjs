@@ -5,13 +5,13 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { createEnergyTracker } = require('./tracker.cjs');
 
-function writeStateAtomically(filePath, state) {
+function writeStateAtomically(filePath, serialized) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   try {
     const descriptor = fs.openSync(temporaryPath, 'wx');
     try {
-      fs.writeFileSync(descriptor, JSON.stringify(state));
+      fs.writeFileSync(descriptor, serialized);
       fs.fsyncSync(descriptor);
     } finally {
       fs.closeSync(descriptor);
@@ -29,11 +29,11 @@ function createFileEnergyStore({ filePath, config, checkpointIntervalMs = 60000 
     throw new RangeError('checkpointIntervalMs must be at least 10000');
   }
   const savedState = fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : undefined;
-  let tracker = createEnergyTracker({ state: savedState, config });
+  const tracker = createEnergyTracker({ state: savedState, config, onEdit: checkpoint });
   let lastCheckpointAt = savedState === undefined ? 0 : Date.now();
 
   function checkpoint() {
-    writeStateAtomically(filePath, tracker.exportState());
+    writeStateAtomically(filePath, tracker.serializeState());
     lastCheckpointAt = Date.now();
   }
 
@@ -45,47 +45,11 @@ function createFileEnergyStore({ filePath, config, checkpointIntervalMs = 60000 
       if (Date.now() - lastCheckpointAt >= checkpointIntervalMs) checkpoint();
       return true;
     },
-    addManualBackfill(input) {
-      const previousState = tracker.exportState();
-      const result = tracker.addManualBackfill(input);
-      try {
-        checkpoint();
-      } catch (error) {
-        tracker = createEnergyTracker({ state: previousState, config });
-        throw error;
-      }
-      return result;
-    },
-    addManualGapEstimate(input) {
-      const previousState = tracker.exportState();
-      const result = tracker.addManualGapEstimate(input);
-      try {
-        checkpoint();
-      } catch (error) {
-        tracker = createEnergyTracker({ state: previousState, config });
-        throw error;
-      }
-      return result;
-    },
+    addManualBackfill: tracker.addManualBackfill,
+    addManualGapEstimate: tracker.addManualGapEstimate,
     checkpoint,
-    overrideStart(input) {
-      const previous = tracker.exportState();
-      try {
-        const result = tracker.overrideStart(input);
-        checkpoint();
-        return result;
-      } catch (error) {
-        tracker = createEnergyTracker({ state: previous, config });
-        throw error;
-      }
-    },
-    endSession(input) {
-      const previous = tracker.exportState();
-      const result = tracker.endSession(input);
-      try { checkpoint(); }
-      catch (error) { tracker = createEnergyTracker({ state: previous, config }); throw error; }
-      return result;
-    },
+    overrideStart: tracker.overrideStart,
+    endSession: tracker.endSession,
     getLastSnapshotAt: () => tracker.getLastSnapshotAt(),
     getEnergy(now) { return tracker.getEnergy(now); },
     getSessions(limit) { return tracker.getSessions(limit); }
