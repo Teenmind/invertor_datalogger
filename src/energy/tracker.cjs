@@ -207,7 +207,7 @@ function sessionStatus(session, state, stale, recentPower, config) {
   return { estimateStatus: 'available', reason: null };
 }
 
-function createEnergyTracker({ state: savedState, config: overrides = {}, idFactory = randomUUID } = {}) {
+function createEnergyTracker({ state: savedState, config: overrides = {}, idFactory = randomUUID, onEdit } = {}) {
   const config = { ...DEFAULT_CONFIG, ...overrides };
   if (!(config.gridAbsentMaxV >= 0 && config.gridAbsentMaxV < config.gridPresentMinV)
     || !Number.isInteger(config.confirmationSamples) || config.confirmationSamples < 1
@@ -748,6 +748,33 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
     }));
   }
 
+  // Manual edits rebuild sample lists from read-only observations. Only the
+  // grid, session fields and gap records need private copies for rollback.
+  function durableEdit(edit) {
+    if (!onEdit) return edit;
+    return input => {
+      const previous = state;
+      const copySession = session => ({
+        ...session,
+        gaps: session.gaps.map(gap => ({ ...gap }))
+      });
+      state = {
+        ...previous,
+        grid: { ...previous.grid },
+        currentSession: previous.currentSession && copySession(previous.currentSession),
+        completedSessions: previous.completedSessions.map(copySession)
+      };
+      try {
+        const result = edit(input);
+        onEdit();
+        return result;
+      } catch (error) {
+        state = previous;
+        throw error;
+      }
+    };
+  }
+
   return {
     needsChargeReplay: () => Boolean(state.lastSnapshotAt && (!state.chargeLedger?.fullAnchorVersion || !state.chargeTiming)),
     replayBattery(snapshot) {
@@ -756,13 +783,14 @@ function createEnergyTracker({ state: savedState, config: overrides = {}, idFact
       if (ledger.timestamp === snapshot.timestamp && state.currentSession?.startedAt === snapshot.timestamp) setBudget(state.currentSession, ledger);
     },
     recordSnapshot,
-    addManualBackfill,
-    addManualGapEstimate,
-    endSession,
-    overrideStart,
+    addManualBackfill: durableEdit(addManualBackfill),
+    addManualGapEstimate: durableEdit(addManualGapEstimate),
+    endSession: durableEdit(endSession),
+    overrideStart: durableEdit(overrideStart),
     getEnergy,
     getSessions,
     getLastSnapshotAt: () => state.lastSnapshotAt,
+    serializeState: () => JSON.stringify(state),
     exportState: () => structuredClone(state)
   };
 }
