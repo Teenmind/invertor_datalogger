@@ -9,6 +9,7 @@ const { createEybondClient } = require('../src/transport/eybond-client.cjs');
 const { createReadingsService } = require('../src/runtime/readings-service.cjs');
 const { createFileEnergyStore } = require('../src/energy/file-store.cjs');
 const { createSnapshotJournal } = require('../src/persistence/snapshot-journal.cjs');
+const { createController } = require('../src/shelly/controller.cjs');
 
 function waitForShutdownSignal() {
   return new Promise(resolve => {
@@ -39,12 +40,6 @@ async function main() {
     directory: config.snapshotJournalDirectory,
     maxBytes: config.snapshotJournalMaxBytes
   });
-  const api = createReadOnlyApiServer({
-    store,
-    energy,
-    host: config.apiHost,
-    port: config.apiPort
-  });
   const service = createReadingsService({
     client: createEybondClient(config),
     store,
@@ -59,11 +54,22 @@ async function main() {
     console.log(`[RECOVERY] replayed=${recovery.recoveredCount} skipped=${recovery.skippedCount} truncatedTail=${recovery.truncatedTailCount}`);
   }
 
+  const plug = process.env.SHELLY_HOST
+    ? createController({ host: process.env.SHELLY_HOST, store, config })
+    : undefined;
+  const api = createReadOnlyApiServer({
+    plug,
+    store,
+    energy,
+    host: config.apiHost,
+    port: config.apiPort
+  });
   await api.start();
   console.log(`[API] http://${config.apiHost}:${config.apiPort}`);
 
   try {
     const shutdownSignal = waitForShutdownSignal();
+    void plug?.start();
     const identity = await service.start();
     if (identity) console.log(`[LOGGER] ${identity.loggerId || 'unknown'} device=${identity.deviceCode}`);
     else console.log('[LOGGER] Not connected; reconnect attempts are scheduled');
@@ -74,6 +80,7 @@ async function main() {
     await shutdownSignal;
   } finally {
     try {
+      await plug?.stop();
       await service.stop();
     } finally {
       await api.stop();
