@@ -7,6 +7,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { createEnergyTracker } = require('../src/energy/tracker.cjs');
 const { createFileEnergyStore } = require('../src/energy/file-store.cjs');
+const { createSnapshotJournal } = require('../src/persistence/snapshot-journal.cjs');
+const { createReadingsService } = require('../src/runtime/readings-service.cjs');
+const { createStateStore } = require('../src/api/state-store.cjs');
 
 const start = Date.parse('2026-12-07T12:00:00.000Z');
 
@@ -50,14 +53,31 @@ test('integrates an outage once per snapshot and keeps AC energy and runtime as 
   assert.equal(result.grid.confidence, 'unknown');
   assert.equal(result.grid.inputPowerW, null);
   approximately(result.outageSession.energyUsedWh, 600);
-  approximately(result.outageSession.remainingAcEnergyWh.min, 1450);
+  // No battery power samples precede the outage, so initial charge is unknown.
+  assert.deepEqual(result.outageSession.startingAcEnergyWh, { min: 0, max: 2300 });
+  approximately(result.outageSession.remainingAcEnergyWh.min, 0);
   approximately(result.outageSession.remainingAcEnergyWh.max, 1700);
-  approximately(result.outageSession.runtimeRemainingHours.min, 1450 / 300);
+  approximately(result.outageSession.runtimeRemainingHours.min, 0);
   approximately(result.outageSession.runtimeRemainingHours.max, 1700 / 300);
   assert.equal(result.outageSession.estimateStatus, 'uncertain');
   assert.equal(result.outageSession.reason, 'unverified_measurement_mapping');
   assert.equal(tracker.recordSnapshot(snapshot(30000 + 719 * 10000, 0)), false);
   approximately(tracker.getEnergy(at).outageSession.energyUsedWh, 600);
+});
+
+test('a full charge observed before the outage gives a positive lower energy bound', () => {
+  const tracker = createEnergyTracker();
+  for (let offset = 0; offset <= 90000; offset += 10000) {
+    const reading = snapshot(offset, offset < 80000 ? 230 : 0);
+    reading.rawRegisters = [{ register: 217, signed: offset === 0 ? 100 : 0 }];
+    reading.measurements.find(item => item.name === 'SMG battery voltage').value = 28;
+    reading.measurements.push({ name: 'SMG battery SOC', value: 100, unit: '%', quality: 'ok' });
+    tracker.recordSnapshot(reading);
+  }
+  const session = tracker.getEnergy(start + 90000).outageSession;
+  assert.deepEqual(session.startingAcEnergyWh, { min: 2050, max: 2300 });
+  approximately(session.remainingAcEnergyWh.min, 2050 - 300 / 360);
+  approximately(session.runtimeRemainingHours.min, (2050 - 300 / 360) / 300);
 });
 
 test('startup in an outage records usage but never assumes a full battery', () => {
@@ -128,26 +148,33 @@ test('a brief grid return or wrong units cannot create a confident estimate', ()
   assert.equal(tracker.getEnergy(start + 60000).grid.presence, 'unknown');
 });
 
-test('persists an active outage across restart without double-counting', () => {
+test('recovers an active outage from a checkpoint and newer journal samples exactly once', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'inverter-energy-'));
   const filePath = path.join(directory, 'state.json');
-  try {
-    const first = createFileEnergyStore({ filePath });
-    startConfirmedOutage(first);
-    first.recordSnapshot(snapshot(40000, 0));
-    const before = first.getEnergy(start + 40000).outageSession.energyUsedWh;
-
-    const restored = createFileEnergyStore({ filePath });
-    assert.equal(restored.getEnergy(start + 40000).outageSession.energyUsedWh, before);
-    assert.equal(restored.recordSnapshot(snapshot(40000, 0)), false);
-    restored.recordSnapshot(snapshot(50000, 0));
-    approximately(restored.getEnergy(start + 50000).outageSession.energyUsedWh, before + 300 * 10000 / 3600000);
-    const durable = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    assert.equal(durable.version, 1);
-    assert.equal(durable.currentSession.samples[0].evidence.gridVoltage.quality, 'ok');
-  } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const journal = createSnapshotJournal({ directory: path.join(directory, 'snapshots') });
+  t.after(() => journal.close());
+  const first = createFileEnergyStore({ filePath, checkpointIntervalMs: 3600000 });
+  startConfirmedOutage(first);
+  first.checkpoint();
+  for (const offset of [30000, 40000]) {
+    const reading = snapshot(offset, 0);
+    await journal.append(reading);
+    first.recordSnapshot(reading);
   }
+  const before = first.getEnergy(start + 40000).outageSession.energyUsedWh;
+  const restored = createFileEnergyStore({ filePath });
+  const service = createReadingsService({ store: createStateStore(), energy: restored, journal, mappings: [] });
+  const recovery = await service.restore();
+  assert.equal(recovery.recoveredCount, 1);
+  assert.equal(restored.getEnergy(start + 40000).outageSession.energyUsedWh, before);
+  assert.equal(restored.recordSnapshot(snapshot(40000, 0)), false);
+  restored.recordSnapshot(snapshot(50000, 0));
+  approximately(restored.getEnergy(start + 50000).outageSession.energyUsedWh, before + 300 * 10000 / 3600000);
+  const durable = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  assert.equal(durable.version, 1);
+  assert.equal(durable.currentSession.energyUsedWh, before);
+  assert.equal(durable.currentSession.samples[0].evidence.gridVoltage.quality, 'ok');
 });
 
 test('invalid durable state fails closed rather than restarting the battery counter', () => {
