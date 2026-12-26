@@ -1,22 +1,26 @@
 # Architecture overview
 
-## Boundaries
+## Runtime boundaries
 
 ```text
-configuration -> transport (network I/O) -> frame decoder
-                                      -> Modbus payload parser
-register definitions -----------------> measurements
+logger → transport → protocol decoder → normalized measurements
+                                         ├── journal and energy tracker
+                                         └── live store → HTTP API and Auto decisions
 ```
 
-- `src/config/` contains addresses and timing values only.
-- `src/protocol/` contains pure packet and register logic. It must not open
-  sockets, write to the network, or read process environment directly.
-- `src/transport/` will contain network adapters. It is the only place allowed
-  to perform UDP/TCP I/O.
-- `src/measurements/` will contain named register mappings and scaling rules.
-- `src/persistence/` contains local durable snapshot journaling and recovery.
-- `tests/` contains offline tests for pure modules.
-- `docs/` records protocol knowledge and operational constraints.
+- The readings entry point wires the logger, journal, local API and optional
+  Shelly module. One process owns polling and relay renewals. Inverter
+  monitoring is read-only. Shelly uses separate HTTP commands.
+- Configuration supplies addresses, limits and timing. Protocol parsing
+  stays pure. Measurement mappings preserve units and quality.
+- The readings service recovers the checkpoint and replays newer journal
+  entries before listening. A recovered sample cannot turn the relay on.
+- The API serves cached inverter data, manual outage edits and plug control.
+  Reading plug status queries the plug directly. See the [plug contract](../../README.md).
+- Periodic checkpoints serialize the tracker directly. Manual edits share
+  historical samples and copy editable fields for rollback. The temporary
+  file is flushed and atomically renamed before a successful response.
+  A slow write can still delay the two-second relay heartbeat.
 
 ## Safety constraints
 

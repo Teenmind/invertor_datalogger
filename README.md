@@ -5,12 +5,16 @@ split between pure protocol code and explicitly opt-in network runtime code.
 
 ## Current status
 
-The original discovery prototype is preserved in [`eybond_test.cjs`](./eybond_test.cjs).
-The refactoring work starts in [`src/`](./src) and is currently offline-testable
-only. It does not connect to the logger by default. The live-readings foundation
-now includes a normalized snapshot contract and dependency-injected poller, but
-also includes an explicit transport/CLI boundary. The CLI is not run by the
-offline test command below.
+The home server runs one Node process for live collection, local history,
+the HTTP API and optional Shelly automation. The [dashboard](https://github.com/Teenmind/invertor_dashboard) uses
+the same API for monitoring, outage edits and relay modes. Only the server
+should own the live logger callback. Starting another copy can redirect
+readings and interrupt control.
+
+[Infrastructure and operator runbook](https://github.com/Teenmind/homeserver-infra) · [Energy API](docs/api/energy-contract.md)
+· [Runtime boundaries](docs/architecture/overview.md)
+
+## Offline development
 
 Run offline tests with `npm test` (`npm.cmd test` in PowerShell if `npm.ps1` is
 blocked). Do **not** use bare `node --test`: automatic discovery includes the
@@ -25,7 +29,7 @@ node bin/read-inverter.cjs
 The command emits one normalized JSON snapshot immediately and then once per
 `INVERTER_POLL_INTERVAL_MS` (default: 10 seconds). Stop it with `Ctrl+C`.
 
-To serve the same live snapshots through the local read-only API:
+To serve the same live snapshots through the local HTTP API:
 
 ```text
 node bin/serve-readings.cjs
@@ -88,7 +92,7 @@ requests Off. The heartbeat does not increase inverter polling frequency.
 Configure power-on Off. During normal operation, check that timer renewals
 keep the output steady and observe expiry on a natural connection drop.
 
-The readings API serves `/api/plug` on the same port as `/api/health`.
+The standalone controller entry point has been retired. The readings API serves `/api/plug` on the same port as `/api/health`.
 GET returns actual relay state and live watts,
 e.g. `{"mode":"auto","on":false,"powerW":0}`. Missing watt telemetry is null;
 an unreachable plug returns 503, not a fabricated OFF or 0 W.
@@ -120,6 +124,14 @@ not verified measurements.
 - [Register mapping policy](./docs/protocol/register-mappings.md)
 - [Backend roadmap](./docs/plans/00-roadmap.md)
 - [Snapshot journal and restart recovery](./docs/plans/03-snapshot-recovery.md)
+
+## Production releases
+
+A merge to `main` makes this revision eligible for automatic deployment.
+The host runs the explicit offline suite in isolation. A backend change
+stops the sole controller, requests Off and starts the new process in Auto.
+A dashboard-only release keeps the collector running. Leave production
+addresses and history on the server. See the [operations guide](https://github.com/Teenmind/homeserver-infra/blob/main/RUNBOOK.md).
 
 ## Repository workflow
 

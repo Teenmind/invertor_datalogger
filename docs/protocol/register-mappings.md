@@ -1,5 +1,7 @@
 # Register mappings
 
+> Protocol reference. The live backend owns the logger callback. Use [offline tests](../../README.md#offline-development) and keep register confidence labels intact.
+
 Mappings are hypotheses until verified against the inverter/logger protocol or
 stable observed output. Each mapping must include:
 

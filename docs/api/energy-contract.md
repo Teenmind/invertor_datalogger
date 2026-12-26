@@ -1,6 +1,6 @@
 # Backend handoff: grid and outage-energy API
 
-Status: implemented on `feature/grid-energy-contract`; live grid-present readings have been observed, while outage behavior and measurement mappings remain provisional. This document specifies the dashboard contract. It does not authorize inverter writes or claim that unverified register mappings are correct.
+Status: implemented in the readings backend; live grid-present readings have been observed, while outage behavior and measurement mappings remain provisional. This document specifies the dashboard contract. It does not authorize inverter writes or claim that unverified register mappings are correct.
 
 ## Current backend and frontend boundary
 
@@ -234,8 +234,8 @@ The CLI keeps the tracker in `data/energy-state.json` by default; `ENERGY_STATE_
 
 ## Frontend local development
 
-The backend listens on `127.0.0.1:8080`. A frontend request to relative
-`/api/health` goes to the frontend dev server unless it has a proxy configured;
-that produces a frontend-server `404`, not a missing backend endpoint. Configure
-the frontend dev server to proxy `/api` to `http://127.0.0.1:8080`, or use the
-absolute backend URL during local development.
+The companion dashboard proxies relative `/api` requests to the loopback
+backend on port 8080 in Vite and through nginx in production. The same
+process handles relay requests when configured. See the [backend README](../../README.md)
+for the plug API. A history edit may finish after a browser timeout. Check
+the interval on refresh before submitting the estimate again.

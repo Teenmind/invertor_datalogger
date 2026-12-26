@@ -1,5 +1,7 @@
 # Eybond transport boundary
 
+> Protocol reference. The live backend owns the logger callback. Use [offline tests](../../README.md#offline-development) and keep register confidence labels intact.
+
 The current prototype uses UDP to configure the logger and accepts one TCP
 connection from the logger. The logger then sends a heartbeat/identification
 exchange followed by register responses.

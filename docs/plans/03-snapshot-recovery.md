@@ -6,6 +6,13 @@ Keep successful normalized readings durable, restore the last reading quickly
 after a backend restart, and replay readings written after the last energy
 checkpoint without changing the frontend API contract.
 
+## Current deployment
+
+Production uses private storage outside releases. The default rolling cap
+is 256 MiB. Checkpoints still serialize and sync on the main event loop,
+but no longer deep-copy the sample archive before serialization. See the
+[recovery procedure](https://github.com/Teenmind/homeserver-infra/blob/main/RUNBOOK.md#backup-and-recovery).
+
 ## Storage layout
 
 - `data/snapshots/YYYY-MM-DD-HH.jsonl`: append-only UTC hourly segments. Each
@@ -36,9 +43,9 @@ checkpoint without changing the frontend API contract.
    then start the API and connect to the logger. Existing endpoints and JSON
    shapes are unchanged. The frontend can retry its existing requests and see
    the recovered reading without a recovery-specific API.
-6. Hourly rotation bounds the size of each segment. Segments are retained; no
-   automatic deletion is performed, so an explicit retention/archive policy is
-   still needed before long-term unattended operation.
+6. The journal rotates hourly and prunes the oldest closed segments
+   to meet the byte limit. The active segment can temporarily exceed it.
+   Completed outage summaries are retained in the separate checkpoint.
 
 Observed outage gaps are exposed in the existing energy/session responses. The
 FE can fill a specific gap with a cloud-app average via
@@ -82,7 +89,6 @@ complete records fail recovery rather than silently resetting history.
 - Keep the journal append-only and version each record format.
 - Preserve raw values and quality metadata; do not turn invalid values into
   plausible readings during replay.
-- Do not delete old journal segments automatically until retention and backup
-  requirements are chosen.
+- Export older raw segments before rotation if you need them.
 - Monitor free disk space and journal/checkpoint write errors.
 - Recovery is local-disk resilience, not protection against disk failure.

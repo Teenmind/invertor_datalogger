@@ -1,5 +1,7 @@
 # Plan: battery energy statistics and runtime estimates
 
+> Design record. See the [roadmap](00-roadmap.md) for implementation status and the [energy API](../api/energy-contract.md) for current behavior.
+
 ## Goal
 
 Record inverter snapshots every `X` seconds and estimate energy usage and
