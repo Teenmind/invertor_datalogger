@@ -191,3 +191,37 @@ test('invalid durable state fails closed rather than restarting the battery coun
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('gap saves skip sample cloning and roll back on write failure for open and closed outages', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'energy-estimate-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const filePath = path.join(directory, 'state.json');
+  const store = createFileEnergyStore({ filePath });
+  startConfirmedOutage(store);
+  store.recordSnapshot(snapshot(120000, 0));
+  const active = store.getEnergy(start + 120000).outageSession;
+  const { from, to } = active.gaps[0];
+  const edit = { sessionId: active.id, from, to, averageLoadW: 150 };
+  const clone = global.structuredClone;
+  const guard = t.mock.method(global, 'structuredClone', value => {
+    assert.equal(value?.completedSessions, undefined, 'save cloned the full history');
+    return clone(value);
+  });
+  store.addManualGapEstimate(edit);
+  store.recordSnapshot(snapshot(130000, 230));
+  store.recordSnapshot(snapshot(140000, 230));
+  store.checkpoint();
+  const before = store.getSessions();
+  assert.equal(before[0].gaps[0].averageLoadW, 150);
+
+  const fail = t.mock.method(fs, 'fsyncSync', () => { throw new Error('disk unavailable'); });
+  assert.throws(() => store.addManualGapEstimate({ ...edit, averageLoadW: 500 }), /disk unavailable/);
+  fail.mock.restore();
+  assert.deepEqual(store.getSessions(), before);
+  guard.mock.restore();
+  assert.deepEqual(createFileEnergyStore({ filePath }).getSessions(), before);
+  store.addManualGapEstimate({ ...edit, averageLoadW: 0 });
+  const saved = createFileEnergyStore({ filePath }).getSessions()[0];
+  assert.equal(saved.gaps[0].averageLoadW, 0);
+  approximately(saved.energyUsedWh, before[0].energyUsedWh - before[0].gaps[0].energyUsedWh);
+});
