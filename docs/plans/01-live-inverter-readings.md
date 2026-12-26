@@ -1,5 +1,7 @@
 # Plan: live inverter readings
 
+> Design record. See the [roadmap](00-roadmap.md) for implementation status and the [energy API](../api/energy-contract.md) for current behavior.
+
 ## Goal
 
 Read a safe, stable set of inverter measurements every `X` seconds and expose

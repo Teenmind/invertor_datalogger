@@ -1,5 +1,7 @@
 # Plan: identify battery charge power and estimate time to full
 
+> Design record. See the [roadmap](00-roadmap.md) for implementation status and the [energy API](../api/energy-contract.md) for current behavior.
+
 ## Goal
 
 Find the raw register corresponding to the inverter app's Battery power-flow
